@@ -21,3 +21,5 @@ HomieRun is a concept for a browser-based game of tag played in a real-world are
 ## Project status
 
 Concept stage. This README describes the planned game. There is no playable build yet.
+
+See [the implementation plan](plan.md) for the tech stack, deployment setup, and contributor backlog.
