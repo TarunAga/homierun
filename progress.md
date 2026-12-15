@@ -1,6 +1,6 @@
 # HomieRun progress
 
-**Initial state · 15 December 2026** · The game concept and [build plan](plan.md) are published. Development starts with **W00**. The first four parallel tasks are W01–W04 once W00 merges.
+**15 December 2026** · W00 merged through [PR #2](https://github.com/TarunAga/homierun/pull/2) and [CI passed](https://github.com/TarunAga/homierun/actions/runs/49554161209). TheKnowingEye owns W01–W02. TarunAga took over W03–W04 before the first implementation checkpoint.
 
 [Claim a task](CONTRIBUTING.md#claim-a-task) · [Work packets](plan.md#work-packets) · [Acceptance tests](plan.md#acceptance-tests) · [GitHub Issues](https://github.com/TarunAga/homierun/issues)
 
@@ -10,11 +10,11 @@ The packet ID links to its handoff in this branch. For unfinished work, follow t
 
 | ID | Deliverable | Depends on | Status | Owner | Issue / PR | Verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| [W00](handoffs/W00.md) | Foundation and shared contracts | — | Ready | — | — | Clean clone, CI, example payloads and sealed fixtures |
-| [W01](handoffs/W01.md) | Database schema and access controls | W00 | Waiting | — | — | T01, T05 |
-| [W02](handoffs/W02.md) | Guest sessions and browser transport | W00 | Waiting | — | — | T02, T08 |
-| [W03](handoffs/W03.md) | GPS, map and wake-lock lifecycle | W00 | Waiting | — | — | T06, T08 |
-| [W04](handoffs/W04.md) | Staging and release workflow | W00 | Waiting | — | — | T11 |
+| [W00](handoffs/W00.md) | Foundation and shared contracts | — | Done | TheKnowingEye | [#1](https://github.com/TarunAga/homierun/issues/1) · [PR #2](https://github.com/TarunAga/homierun/pull/2) | Clean clone, CI, example payloads and sealed fixtures |
+| [W01](handoffs/W01.md) | Database schema and access controls | W00 | In progress | TheKnowingEye | [#3](https://github.com/TarunAga/homierun/issues/3) | T01, T05 |
+| [W02](handoffs/W02.md) | Guest sessions and browser transport | W00 | In progress | TheKnowingEye | [#4](https://github.com/TarunAga/homierun/issues/4) | T02, T08 |
+| [W03](handoffs/W03.md) | GPS, map and wake-lock lifecycle | W00 | In progress | TarunAga | [#5](https://github.com/TarunAga/homierun/issues/5) | T06, T08 |
+| [W04](handoffs/W04.md) | Staging and release workflow | W00 | In progress | TarunAga | [#6](https://github.com/TarunAga/homierun/issues/6) | T11 |
 | [W05](handoffs/W05.md) | Lobby, QR invites and zone previews | W01 | Waiting | — | — | T01–T03 |
 | [W06](handoffs/W06.md) | Match clock, assignments and reveal | W01 | Waiting | — | — | T03–T05, T07 |
 | [W07](handoffs/W07.md) | Lobby screens and settings | W02, W03 | Waiting | — | — | T02–T03 |
