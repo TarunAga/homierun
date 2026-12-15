@@ -18,6 +18,9 @@ on:
       reviewed_migrations:
         description: For deploy, comma-separated versions from plan (or none)
         type: string
+      reviewed_sha:
+        description: For deploy, full commit SHA from the reviewed plan
+        type: string
       previous_sha:
         description: For deploy, live commit SHA to probe or first-release
         type: string
@@ -31,6 +34,7 @@ on:
 permissions:
   contents: read
   actions: read
+  issues: read
 
 concurrency:
   group: release-${{ inputs.target }}
@@ -63,11 +67,16 @@ jobs:
           STAGING_RUN: ${{ inputs.staging_run }}
           RELEASE_EVIDENCE: ${{ inputs.release_evidence }}
           REVIEWED_MIGRATIONS: ${{ inputs.reviewed_migrations }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
           PREVIOUS_SHA: ${{ inputs.previous_sha }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$OPERATION" == deploy ]]; then
+            [[ "$REVIEWED_SHA" == "$RELEASE_SHA" ]] || {
+              echo "The reviewed plan must match the release SHA. Run a new plan if main advanced." >&2
+              exit 1
+            }
             [[ "$PREVIOUS_SHA" == first-release || "$PREVIOUS_SHA" =~ ^[a-f0-9]{40}$ ]] || {
               echo "Supply the previous live SHA or first-release." >&2
               exit 1
@@ -145,6 +154,7 @@ jobs:
             export PGSSLROOTCERT="$cert_file"
           fi
           node ops/release-config.mjs database
+          printf 'Plan commit: %s\n\n' "$RELEASE_SHA" >> "$GITHUB_STEP_SUMMARY"
           node ops/migrations.mjs "$OPERATION" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Probe previous client after migrations
         if: inputs.operation == 'deploy' && inputs.previous_sha != 'first-release'
