@@ -1,6 +1,14 @@
 # Shared interface index
 
-Before W00, use the [API contract and wire examples](plan.md#api-contract) as the design baseline. W00 establishes the versioned types, validation schemas and fixtures. Once merged, link the actual files here and use those artifacts for implementation and compatibility checks.
+Use the [API design](plan.md#api-contract) together with [v1 exports and versions](src/contracts/index.ts), [request schemas](src/contracts/inputs.ts), [public projections](src/contracts/responses.ts), [browser interfaces](src/contracts/ports.ts) and [schedule preview](src/contracts/schedule.ts). The server owns all gameplay decisions.
+
+For UI development use [phase fixtures](tests/fixtures/snapshots.ts), the [fake clock](tests/fixtures/time.ts) and [fixture transport](tests/fixtures/transport.ts). The transport accepts sync and resume. The [reveal example](tests/api/reveal.test.ts) crosses the first deadline. Keep fixture imports outside the app bundle.
+
+W00 makes these wire choices for review before downstream work begins.
+
+- Encode a 16-byte invite as 32 lowercase hexadecimal characters. Join codes use eight uppercase characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. Member actions use `targetSeatId` and preflight uses `fix`.
+- Specify starting radii to millimetre precision. W05 validates park topology, membership and readiness on the server. W06 computes the authoritative clock from the frozen settings.
+- During intermission `currentZone` is the new target. The preview response carries a separate `preview` with null snapshot and revision. Cancelled snapshots omit roles, and both terminal phases omit zone data.
 
 | Interface | Producer | Consumers | Agreement to verify |
 | --- | --- | --- | --- |

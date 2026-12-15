@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 440">
+  <defs>
+    <pattern id="blocks" width="81" height="61" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+      <rect width="81" height="61" fill="#1b3b34"/>
+      <path d="M0 0H81V61H0Z" fill="none" stroke="#305449" stroke-width="4"/>
+      <path d="M7 6H24V47H7ZM30 7H67V23H30ZM32 30H74V54H32Z" fill="#25443c"/>
+    </pattern>
+    <path id="roads" d="M-20 101Q126 120 260 45T470 22M-10 406Q220 262 330 336T470 332M54 -10L145 173Q163 217 67 466M338 -10Q304 134 348 235T390 458"/>
+  </defs>
+  <rect width="440" height="440" fill="url(#blocks)"/>
+  <path fill="#23604b" d="M103 95L301 39 341 298 182 345 106 329 141 210Z"/>
+  <path d="M-12 240C125 307 218 76 321 169S371 302 460 244" stroke="#266478" stroke-width="32" fill="none"/>
+  <use href="#roads" stroke="#18342f" stroke-width="14" fill="none"/>
+  <use href="#roads" stroke="#648273" stroke-width="6" fill="none"/>
+  <path d="M131 163Q198 177 230 98T330 172L147 297M235 76L265 209 226 321M159 232L322 270" fill="none" stroke="#82a98b" stroke-width="2.5" stroke-dasharray="4 3"/>
+  <g transform="translate(202 256) rotate(-22)" stroke="#82a98b" fill="none">
+    <rect width="67" height="37" rx="2"/><circle cx="33.5" cy="18.5" r="7"/><path d="M33.5 0V37M0 9H10V28H0M67 9H57V28H67"/>
+  </g>
+</svg>
