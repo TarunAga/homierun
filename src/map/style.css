@@ -1,0 +1,14 @@
+.homierun-map__viewport { position: relative; overflow: hidden; background: #182e24; border-radius: .75rem }
+.homierun-map__canvas { height: clamp(16rem, 55vh, 34rem); position: relative }
+.homierun-map__logo { position: absolute; bottom: 10px; left: 10px }
+.homierun-map__logo img { display: block; width: 82px; height: auto }
+.homierun-map__summary { padding: .5rem 0 }
+.homierun-map__summary > p { margin: .25rem 0; max-width: none }
+.homierun-map__key { display: flex; gap: .5rem 1rem; flex-wrap: wrap }
+.homierun-map__key span::before {
+  content: ''; display: inline-block; width: 1.3rem; margin-right: .4rem;
+  vertical-align: middle; border-top: 3px solid #b5ff65;
+}
+.homierun-map__key span + span::before { border-top: 3px dashed #fff }
+.homierun-map__viewport .maplibregl-ctrl-attrib a { color: #182e24 }
+.homierun-map__viewport .maplibregl-ctrl { display: block }
