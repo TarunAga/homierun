@@ -1,0 +1,189 @@
+name: Release
+run-name: Release ${{ inputs.target }} · ${{ inputs.operation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Protected deployment environment
+        type: choice
+        options: [staging, production]
+        required: true
+      operation:
+        description: Read migration plan or apply and deploy
+        type: choice
+        options: [plan, deploy]
+        default: plan
+        required: true
+      reviewed_migrations:
+        description: For deploy, comma-separated versions from plan (or none)
+        type: string
+      previous_sha:
+        description: For deploy, live commit SHA to probe or first-release
+        type: string
+      staging_run:
+        description: For production deploy, successful staging deploy run ID for this SHA
+        type: string
+      release_evidence:
+        description: For production deploy, same-repository issue or PR comment with release gate evidence
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.target }}
+    env:
+      RELEASE_TARGET: ${{ inputs.target }}
+      RELEASE_SHA: ${{ github.sha }}
+      STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+      PRODUCTION_PROJECT_REF: ${{ vars.PRODUCTION_PROJECT_REF }}
+      STAGING_ORIGIN: ${{ vars.STAGING_ORIGIN }}
+      PRODUCTION_ORIGIN: ${{ vars.PRODUCTION_ORIGIN }}
+      VITE_APP_ENV: ${{ inputs.target }}
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+      VITE_MAPTILER_KEY: ${{ vars.VITE_MAPTILER_KEY }}
+      VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Verify source and promotion gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          STAGING_RUN: ${{ inputs.staging_run }}
+          RELEASE_EVIDENCE: ${{ inputs.release_evidence }}
+          REVIEWED_MIGRATIONS: ${{ inputs.reviewed_migrations }}
+          PREVIOUS_SHA: ${{ inputs.previous_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == deploy ]]; then
+            [[ "$PREVIOUS_SHA" == first-release || "$PREVIOUS_SHA" =~ ^[a-f0-9]{40}$ ]] || {
+              echo "Supply the previous live SHA or first-release." >&2
+              exit 1
+            }
+            [[ "$REVIEWED_MIGRATIONS" == none || "$REVIEWED_MIGRATIONS" =~ ^[0-9]{14}(,[0-9]{14})*$ ]] || {
+              echo "Supply the reviewed migration versions or none." >&2
+              exit 1
+            }
+          fi
+          ci_runs=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$RELEASE_SHA" -f branch=main -f event=push -f status=success)
+          jq -e --arg sha "$RELEASE_SHA" 'any(.workflow_runs[]; .head_sha == $sha)' <<< "$ci_runs" > /dev/null
+          if [[ "$RELEASE_TARGET" == production && "$OPERATION" == deploy ]]; then
+            [[ "$STAGING_RUN" =~ ^[0-9]+$ ]]
+            evidence_prefix="https://github.com/$GITHUB_REPOSITORY/"
+            [[ "$RELEASE_EVIDENCE" == "$evidence_prefix"* ]]
+            evidence_path=${RELEASE_EVIDENCE#"$evidence_prefix"}
+            [[ "$evidence_path" =~ ^(issues|pull)/[0-9]+#issuecomment-([0-9]+)$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/${BASH_REMATCH[2]}" \
+              --jq .html_url | grep -Fx -- "$RELEASE_EVIDENCE" > /dev/null
+            staging_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN")
+            jq -e --arg sha "$RELEASE_SHA" '
+              .head_sha == $sha and .head_branch == "main" and .conclusion == "success"
+              and .event == "workflow_dispatch" and .path == ".github/workflows/release.yml"
+              and .display_title == "Release staging · deploy"
+            ' <<< "$staging_run" > /dev/null
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: test "$(npm --version)" = "11.6.2"
+      - run: npm ci
+      - run: node --test ops/release.test.mjs
+      - name: Confirm staging still serves this SHA
+        if: inputs.target == 'production' && inputs.operation == 'deploy'
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { releaseConfig } from './ops/release-config.mjs'
+          import { smoke } from './ops/smoke.mjs'
+          const { active, other, sha } = releaseConfig(process.env)
+          await smoke(other.origin, {
+            target: 'staging', worker: other.worker, supabaseProjectRef: other.ref, commit: sha,
+          }, active.ref)
+          NODE
+      - name: Check current release before database work
+        if: inputs.operation == 'deploy' && inputs.previous_sha != 'first-release'
+        env:
+          PREVIOUS_SHA: ${{ inputs.previous_sha }}
+        run: node ops/smoke.mjs "$PREVIOUS_SHA"
+      - name: Verify Cloudflare account and Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PREVIOUS_SHA: ${{ inputs.previous_sha }}
+        run: node ops/release-config.mjs worker
+      - name: Review or apply database migrations
+        env:
+          OPERATION: ${{ inputs.operation }}
+          REVIEWED_MIGRATIONS: ${{ inputs.reviewed_migrations }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_DB_CA_PEM: ${{ vars.SUPABASE_DB_CA_PEM }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cert_file="$(mktemp)"
+          trap 'rm -f -- "$cert_file"' EXIT
+          printf '%s\n' "$SUPABASE_DB_CA_PEM" > "$cert_file"
+          if [[ -n "$SUPABASE_DB_CA_PEM" ]]; then
+            export PGSSLROOTCERT="$cert_file"
+          fi
+          node ops/release-config.mjs database
+          node ops/migrations.mjs "$OPERATION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Probe previous client after migrations
+        if: inputs.operation == 'deploy' && inputs.previous_sha != 'first-release'
+        env:
+          PREVIOUS_SHA: ${{ inputs.previous_sha }}
+        run: node ops/smoke.mjs "$PREVIOUS_SHA"
+      - name: Build release and validate Worker bundle
+        if: inputs.operation == 'deploy'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ops/release-config.mjs build
+          npx --no-install wrangler deploy --env "$RELEASE_TARGET" --dry-run --no-autoconfig
+      - name: Deploy Worker
+        if: inputs.operation == 'deploy'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          deploy_log="$(mktemp)"
+          trap 'rm -f -- "$deploy_log"' EXIT
+          # Retain hashed assets for cached tabs while previous clients drain.
+          npx --no-install wrangler deploy --env "$RELEASE_TARGET" --no-autoconfig \
+            --old-asset-ttl 86400 --message "$RELEASE_SHA" | tee "$deploy_log"
+          version="$(sed -nE 's/^Current Version ID: ([a-f0-9-]{36})$/\1/p' "$deploy_log")"
+          [[ "$version" =~ ^[a-f0-9-]{36}$ ]]
+          printf 'Worker version: %s\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify live release
+        if: inputs.operation == 'deploy'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node ops/smoke.mjs "$RELEASE_SHA" --built | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            printf '\nRelease owner: %s\n\n```json\n' "$GITHUB_ACTOR"
+            cat dist/release.json
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
