@@ -4,7 +4,7 @@ Start with the [game concept](README.md), find an available task on the [progres
 
 ## Claim a task
 
-1. Search [GitHub Issues](https://github.com/TarunAga/homierun/issues) for the packet ID. Use one issue per packet. If it is missing, create one with a title such as `[W03] Browser location and map` and link the plan section.
+1. Search [GitHub Issues](https://github.com/TarunAga/homierun/issues) for the packet ID. Use one issue per packet. If it is missing, use the [work packet form](https://github.com/TarunAga/homierun/issues/new?template=work-packet.yml) with a title such as `[W03] Browser location and map`.
 2. Comment with your GitHub handle, intended scope, dependencies and base commit. Assign yourself if you have access. If someone already owns it, coordinate a smaller piece with them before starting.
 3. Check that the prerequisites have merged into `main`. The integration owner confirms the assignment and updates [progress.md](progress.md). The issue carries day-to-day updates so parallel branches can avoid editing the same tracker.
 
@@ -21,6 +21,10 @@ git rev-parse HEAD
 ```
 
 For a fork, clone your fork, add the project as `upstream`, fetch it and branch from `upstream/main`. Push to your fork’s `origin` and target `TarunAga/homierun:main` in the PR. Use a short branch name such as `claude/w07-lobby` or `feat/w08-pocket-mode`. Record the starting SHA in the issue.
+
+## Coordinate across sessions
+
+Follow [the handoff protocol](COMMUNICATION.md) for claims, checkpoints, blockers and takeovers. Keep your packet’s handoff on its working branch and link the latest pushed version in the issue. Check the [interface index](contracts.md) before changing shared behavior and use the [decision log](decisions.md) for reviewed design changes.
 
 ## Build and verify
 
@@ -41,6 +45,7 @@ Use the shared [engineering instructions](AGENTS.md) whether you work manually, 
 Keep each PR focused on one reviewable change. Stage the intended paths, inspect `git diff --cached`, commit and push your branch with `git push -u origin HEAD`. Open a draft PR against `main` and include the packet ID in its title.
 
 - [ ] Link the tracking issue and name the behavior the change delivers. Use a closing keyword only when the PR finishes the whole packet.
+- [ ] Link the latest handoff, summarize remaining work and confirm that affected contributors can locate any changed contract.
 - [ ] List affected paths and any shared contract, dependency or migration changes. Coordinate shared edits with the integration owner.
 - [ ] Include applicable test IDs, exact commands, outcomes and sanitized evidence. List checks that still require a device or hosted environment.
 - [ ] Describe how another contributor can reproduce the result. Include a rollback step for deployment or schema changes.

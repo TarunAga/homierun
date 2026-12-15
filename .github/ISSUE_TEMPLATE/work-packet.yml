@@ -1,0 +1,47 @@
+name: Work packet
+description: Claim a HomieRun build task or coordinate an existing assignment.
+title: "[Wxx] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Replace Wxx in the title with the packet ID. Search existing issues first.
+        See the [work packets](https://github.com/TarunAga/homierun/blob/main/plan.md#work-packets) and [handoff protocol](https://github.com/TarunAga/homierun/blob/main/COMMUNICATION.md).
+  - type: input
+    id: owner
+    attributes:
+      label: Contributor claiming the packet
+      description: Give a GitHub handle or write Unassigned.
+    validations:
+      required: true
+  - type: input
+    id: branch
+    attributes:
+      label: Working branch and base commit
+      description: Include the fork owner when applicable. Update this after assignment.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Deliverable and owned paths
+      description: Include any changes that need another packet owner's input.
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Link prerequisite issues or PRs and identify anything still pending. Write None for W00.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance checks
+      description: List the relevant test IDs or expected results. Add sanitized evidence as work progresses.
+    validations:
+      required: true
+  - type: textarea
+    id: handoff
+    attributes:
+      label: Latest checkpoint and next action
+      description: Link the pushed handoff and draft PR when available. Use comments for later checkpoints.

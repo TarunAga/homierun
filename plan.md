@@ -246,7 +246,7 @@ W00 owns the end-to-end fixtures, TypeScript request and response schemas and a 
 
 ### How to run the build
 
-Use one branch and one isolated checkout per worker. The integration owner records the base commit, task owner, dependencies, PR and evidence for each ID in GitHub Issues or a shared task board. Each worker reads the full rules and relevant contracts first. A dependency means the named change has landed on the integration branch. Workers with disjoint paths in the same wave may run together.
+Use one branch and one isolated checkout per worker. Follow the [communication protocol](COMMUNICATION.md) and [progress board](progress.md) for assignments, active branches, blockers and handoffs. Each worker owns their packet’s handoff file in addition to the paths below. Read the full rules and [relevant contracts](contracts.md) first. A dependency means the named change has landed on the integration branch. Workers with disjoint paths in the same wave may run together.
 
 | Wave | Start after | Assignments |
 | --- | --- | --- |
@@ -286,11 +286,15 @@ Each row names the exclusive paths, output and tests. Paths and commands below d
 
 ```text
 Implement HomieRun work packet <ID> from plan.md at base commit <SHA>.
+Read AGENTS.md and COMMUNICATION.md. Check the issue, PR and active branch's
+handoffs/<ID>.md before starting or resuming. Confirm the packet owner.
 Read the rules, API contract, dependencies and assigned test IDs first.
 Verify the dependencies exist. Work in your own branch and assigned paths.
 Use the shared contracts. Coordinate changes to shared files with the integration owner.
 Keep production data and credentials out of the work. Use synthetic fixtures.
 Run the applicable checks and add regression coverage for your acceptance criteria.
+Checkpoint at milestones, when blocked and before stopping. Record the code SHA,
+test results, blocker and next action. Distinguish pushed work from local changes.
 Return a focused PR with files changed, test commands and results, outstanding risks,
 and any dependency or interface change needed by the next worker.
 Report hardware, hosting or credential-dependent checks as pending until observed.

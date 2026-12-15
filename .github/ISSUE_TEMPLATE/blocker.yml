@@ -1,0 +1,42 @@
+name: Cross-packet blocker
+description: Track a dependency that needs its own owner or affects several packets.
+title: "[Wxx → Wyy] Blocked on "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Replace Wxx and Wyy with the blocked and supporting packet IDs. Link the discussion from each affected issue.
+        Use synthetic examples. Keep credentials, invite tokens and real location data private.
+  - type: input
+    id: affected
+    attributes:
+      label: Affected packets and issue links
+    validations:
+      required: true
+  - type: input
+    id: provider
+    attributes:
+      label: Packet or contributor who can unblock the work
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What is blocked?
+      description: Include the branch or commit, reproduction steps, expected behavior and observed result.
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Smallest change or decision needed
+      description: Identify the contract, fixture or answer needed to proceed.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How will the blocked contributor verify the fix?
+      description: List the check and expected result. Link the resolution commit and actual result in a follow-up comment.
+    validations:
+      required: true

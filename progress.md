@@ -4,25 +4,27 @@
 
 [Claim a task](CONTRIBUTING.md#claim-a-task) · [Work packets](plan.md#work-packets) · [Acceptance tests](plan.md#acceptance-tests) · [GitHub Issues](https://github.com/TarunAga/homierun/issues)
 
+The packet ID links to its handoff in this branch. For unfinished work, follow the latest checkpoint in the issue to the active feature branch. See [how to resume](COMMUNICATION.md#start-or-resume).
+
 ## Build board
 
 | ID | Deliverable | Depends on | Status | Owner | Issue / PR | Verification |
 | --- | --- | --- | --- | --- | --- | --- |
-| W00 | Foundation and shared contracts | — | Ready | — | — | Clean clone, CI, example payloads and sealed fixtures |
-| W01 | Database schema and access controls | W00 | Waiting | — | — | T01, T05 |
-| W02 | Guest sessions and browser transport | W00 | Waiting | — | — | T02, T08 |
-| W03 | GPS, map and wake-lock lifecycle | W00 | Waiting | — | — | T06, T08 |
-| W04 | Staging and release workflow | W00 | Waiting | — | — | T11 |
-| W05 | Lobby, QR invites and zone previews | W01 | Waiting | — | — | T01–T03 |
-| W06 | Match clock, assignments and reveal | W01 | Waiting | — | — | T03–T05, T07 |
-| W07 | Lobby screens and settings | W02, W03 | Waiting | — | — | T02–T03 |
-| W08 | Live game screens and Pocket Mode | W02, W03 | Waiting | — | — | T04, T07–T08 |
-| W09 | Proximity, boundaries and scoring | W05, W06 | Waiting | — | — | T04–T09 |
-| W10 | Scheduled advancement and data expiry | W05, W06 | Waiting | — | — | T09–T10 |
-| W11 | Client and backend integration | W07, W08, W09, W10 | Waiting | — | — | T01–T10 |
-| W12 | Multiplayer and access tests | W11 | Waiting | — | — | T01–T11 |
-| W13 | Load tests and admission cap | W11 | Waiting | — | — | T12 |
-| W14 | Field trials and pilot release | Early W03, W04 · Final W12, W13 | Waiting | — | — | T11–T13 and all release gates |
+| [W00](handoffs/W00.md) | Foundation and shared contracts | — | Ready | — | — | Clean clone, CI, example payloads and sealed fixtures |
+| [W01](handoffs/W01.md) | Database schema and access controls | W00 | Waiting | — | — | T01, T05 |
+| [W02](handoffs/W02.md) | Guest sessions and browser transport | W00 | Waiting | — | — | T02, T08 |
+| [W03](handoffs/W03.md) | GPS, map and wake-lock lifecycle | W00 | Waiting | — | — | T06, T08 |
+| [W04](handoffs/W04.md) | Staging and release workflow | W00 | Waiting | — | — | T11 |
+| [W05](handoffs/W05.md) | Lobby, QR invites and zone previews | W01 | Waiting | — | — | T01–T03 |
+| [W06](handoffs/W06.md) | Match clock, assignments and reveal | W01 | Waiting | — | — | T03–T05, T07 |
+| [W07](handoffs/W07.md) | Lobby screens and settings | W02, W03 | Waiting | — | — | T02–T03 |
+| [W08](handoffs/W08.md) | Live game screens and Pocket Mode | W02, W03 | Waiting | — | — | T04, T07–T08 |
+| [W09](handoffs/W09.md) | Proximity, boundaries and scoring | W05, W06 | Waiting | — | — | T04–T09 |
+| [W10](handoffs/W10.md) | Scheduled advancement and data expiry | W05, W06 | Waiting | — | — | T09–T10 |
+| [W11](handoffs/W11.md) | Client and backend integration | W07, W08, W09, W10 | Waiting | — | — | T01–T10 |
+| [W12](handoffs/W12.md) | Multiplayer and access tests | W11 | Waiting | — | — | T01–T11 |
+| [W13](handoffs/W13.md) | Load tests and admission cap | W11 | Waiting | — | — | T12 |
+| [W14](handoffs/W14.md) | Field trials and pilot release | Early W03, W04 · Final W12, W13 | Waiting | — | — | T11–T13 and all release gates |
 
 ## Keeping the board current
 
