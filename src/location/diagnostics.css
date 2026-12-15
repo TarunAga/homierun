@@ -1,0 +1,12 @@
+.location-field { padding: 1.5rem 0 2.5rem }
+.location-field h1 { font-size: clamp(2rem, 7vw, 4.25rem); margin: 0 0 1rem }
+.location-field p { margin: .5rem 0 }
+.location-field .field-actions { display: flex; flex-wrap: wrap; gap: .5rem }
+.location-field button { padding: .65rem 1rem; flex: none }
+.location-field .maplibregl-ctrl button { padding: 0 }
+.location-field .field-measurements { margin: 1.5rem 0 }
+.location-field .field-measurements table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums }
+.location-field .field-measurements th, .location-field .field-measurements td {
+  text-align: left; padding: .45rem; border-bottom: 1px solid var(--line);
+}
+.location-field--pocket { min-height: 100dvh; box-shadow: 0 0 0 100vmax #090b09; background: #090b09 }
