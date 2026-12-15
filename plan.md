@@ -1,117 +1,362 @@
-# HomieRun implementation plan
+# HomieRun production build plan
 
-**Status** · Ready for contributor review. The repo currently contains the game concept and this plan. The app and hosting still need to be set up.
+**Design review · 15 December 2026 · Proposed v1**
 
-HomieRun is a multiplayer game of tag that runs in a phone browser. Friends meet in one outdoor area, scan a lobby QR code, and play inside a shrinking boundary. The first release is for small, trusted groups on iOS Safari and Android Chrome.
+The repository contains the [game concept](README.md) and this implementation specification. Development, infrastructure provisioning, field trials and release qualification are pending. The target is an invitation-only game for friends using foreground mobile browsers. The source repository is public.
 
-## Game rules and MVP decisions
+**Start here** · Assign [W00](#worker-assignments) first. Merge the shared contract and local harness before parallel work. The [test matrix](#acceptance-tests) gives each worker reproducible completion criteria. Only a maintainer can mark the [release gates](#release-gates) complete against recorded evidence.
 
-| Rule | First release |
+[Rules](#game-rules) · [GPS](#location-and-fairness) · [Architecture](#architecture) · [API](#api-contract) · [Workers](#worker-assignments) · [Tests](#acceptance-tests) · [Deployment](#deployment-and-operations)
+
+## Review findings
+
+| Problem in the first plan | Decision for this build | How to check it |
+| --- | --- | --- |
+| Players gather at the QR code within catching distance. | Give everyone a 30-second dispersal period before scoring. | Replay identical coordinates during dispersal and round one. |
+| A 15% shrink from 200 m moves the edge 30 m. The old 10-second break assumed a player at the edge could move 3 m/s. | Preview the next circle and budget at least one second per meter of shrink. | Assert the schedule below and walk it in the field. |
+| Browser location can pause in a hidden tab. Stationary phones may provide sparse updates. | Track gaps from accepted fixes, try a fresh reading when updates slow, and show recovery instructions. | Test stationary play, app switching and screen lock on physical phones. |
+| A single location or reusing one player's old fix can produce phantom catches. | Pair distinct usable observations, reset uncertain evidence and measure misses as well as false catches. | Run the pair fixtures and distance trials. |
+| Role-dependent acknowledgements, subscriptions or early finishes can reveal the secret. | Use a single public projection of state for every participant through round one. | Compare actual response bodies for every role, including eliminated players. |
+| Relying on a player to fetch results leaves abandoned matches unfinished. | Advance on requests and run an independent scheduled sweep through the same state machine. | Disconnect every client, run the sweep and check deletion. |
+| Independent frontend and database releases can race. | Promote one tested commit through staging and production with migration and compatibility checks. | Rehearse a failed deploy with a match in progress. |
+
+## Game rules
+
+### Product requirements
+
+- Players scan a lobby QR code on their phones. The leader configures the game and participates in it.
+- Select exactly `n` distinct taggers from `m` players. Everyone, including each tagger and the leader, learns the identities together at the end of round one.
+- Active rounds default to **5, 4, 3, 2 and 1 minute** in that order. The leader may supply a custom duration list and a catch distance in meters.
+- A hider is caught by proximity to a tagger and disqualified for crossing the active map boundary. The playable area shrinks between rounds.
+
+### Proposed v1 defaults
+
+These choices resolve details left open by the game concept. Implement them as a versioned ruleset. Tune the numbers with the [field protocol](#field-protocol) and update the fixtures and ruleset version together. Existing matches keep their frozen settings.
+
+| Input | Default and validation |
 | --- | --- |
-| Join | The leader creates a lobby. Players scan its QR code with their phone camera or enter the short code manually, choose a display name, and grant location access when getting ready. The QR is the lobby invite. Each browser gets a guest identity for rejoining. |
-| Start | The leader chooses `n` taggers for `m` ready players, with `1 ≤ n < m`. Start with 3–20 players per lobby. The server selects the taggers once, uniformly at random. Late joins are closed after start. Existing players can reconnect on the same browser. |
-| Secret roles | Only the server knows the taggers during round one, including when the leader is playing. Proximity and boundary rules still run. The game publishes the role reveal and round-one eliminations together at the first deadline. The same taggers continue for the rest of the match. |
-| Round lengths | Default to 5, 4, 3, 2, and 1 minute, in order. The leader can enter a custom list of 1–10 round durations, each 30 seconds to 15 minutes, with up to 60 minutes of active play. Settings lock at start. |
-| Catch distance | The leader sets the distance in meters. Start field testing at 25 m, with a provisional 15–100 m setting range. A hider within range of an eligible tagger is caught when the server confirms the proximity. Caught players sit out the rest of the match. |
-| Boundary | The leader places a circular zone on the map and sets its starting radius and shrink percentage. Keep the same center and shrink the radius each round. A 200 m starting radius and 15% shrink per round are initial settings to test, with a 50 m minimum radius. Warn the leader if their settings prevent the zone from shrinking every round and require an adjustment before starting. |
-| Round transition | Between rounds, show the next boundary and give players 10 seconds to move into it. Catch and boundary checks resume with the new round. A hider with a confirmed position outside the active boundary is disqualified. Taggers outside the active zone cannot score catches. |
-| Results | Every active hider with verified location coverage at the end survives. Taggers win when all hiders are confirmed caught or disqualified. If nobody survives and at least one hider's outcome is unverified due to missing tracking, show an incomplete match. End early when all hiders are eliminated after the first reveal, or finish at the final deadline. |
+| Players | 3–20 including leader. One playing member per guest per lobby, one unfinished lobby per guest. All roster members must be ready to start. |
+| Taggers | Default 1, integer from 1 through `m − 1`. Revalidate against the locked roster. Assign once using a server-side cryptographically random ordering of the roster, taking the first `n`. Keep the same roles until finish. |
+| Durations | Integer seconds, default `[300, 240, 180, 120, 60]`. Allow 1–10 rounds, 30–900 seconds each, sum at most 3,600 seconds. The single-round variant reveals roles with results. |
+| Zone | Leader chooses a center and starting radius of 100–1,000 m, default 200 m. Fixed center, shrink by an integer 5–30% per transition, default 15%. Validate every generated radius at or above 50 m. |
+| Catch distance | Integer 15–100 m, default 25 m. Require at most half the smallest radius. Show the violated constraint and let the leader adjust the configuration. |
+| Scoring | A catch or disqualification is permanent for that match. Taggers outside the zone cannot catch anyone. No respawn, role transfer or forced reassignment. |
+| Visibility | Show each player's own position, accuracy circle, active and next zones, timer and roster. Other players' coordinates stay private throughout. Hide eliminations as well as roles until the reveal. |
 
-The circular zone, GPS thresholds, intermission, and win conditions above are proposed defaults for the first playtest. Adjust them in this plan as the group tests the game. Native apps, arbitrary boundaries, background tracking, public matchmaking, chat, and leaderboards are outside the first release.
+### Match clock and phase transitions
 
-## Player flow
+Use UTC timestamps and half-open intervals `[start, end)`. At a deadline the next phase takes precedence. On start, freeze the settings, roster and assignments, then generate and persist the complete schedule. For round `i` starting at 1, compute `radiusM[i] = round(startM × (1 − shrinkPct / 100)^(i − 1), 3)` in decimal arithmetic from the original radius. The break after a nonfinal round lasts `max(15, ceil((radiusM[i] − radiusM[i+1]) / 1 m/s))` seconds. Display total wall time before start.
 
-1. **Leader** · Create a lobby, choose the zone and settings, share the QR, and start when the roster is ready. A leader disconnect after start does not pause the match.
-2. **Player** · Open the invite on a phone, enter a name, read how location is used, and start the readiness check. Show clear actions for blocked permissions, poor GPS accuracy, and weak connectivity.
-3. **Live match** · Show the active boundary, the player's own position, the server-synced timer, and tracking status. Show the next zone during intermission. Reveal roles at the first deadline and show outcomes as they happen in later rounds.
-4. **Results** · Show survivors, catches, disqualifications, and any unverified outcomes. Offer a return to the home screen and a new lobby.
+| Phase | Entry and exit | Scoring and visibility |
+| --- | --- | --- |
+| `waiting` | Create, join, edit, ready. A roster that passes start validation enters dispersal. | Location preflight only. Clear readiness on settings changes. |
+| `dispersal` | 30 seconds after the leader starts. Show “Spread out” and a countdown. | Roles sealed. Discard preflight evidence. |
+| `active` | Run the scheduled duration. Accept fixes only for the current active round. | Round one scores privately. Later rounds publish eliminations as they commit. |
+| `intermission` | Show the next circle, distance back inside and time remaining. Enter the next active round at its scheduled start. | Reveal at the first round's end, even if all hiders were eliminated earlier. Clear pair and exit evidence. Suspend scoring and gap accounting. |
+| `finished` | After round one, finish whenever all hiders have terminal outcomes, or at the final deadline. Evaluate results once. | Publish permitted results and stop location collection. A new game gets a fresh lobby and invite. |
+| `cancelled` | Leader closes a waiting lobby, or a maintainer stops an unsafe or compromised match. | Stop tracking, purge location data and show cancellation without awarding a win. Pre-reveal cancellation keeps roles sealed. |
 
-## Stack and architecture
+**Default schedule fixture** · Times are elapsed since Start. Total time is 17 minutes 7 seconds, including 15 minutes of active play, 30 seconds of dispersal and 97 seconds of breaks.
 
-| Layer | Choice |
-| --- | --- |
-| Web app | React, TypeScript, Vite, npm, and React Router. Use a small client-side app with routes for home, join, lobby, match, and results. |
-| Location and map | Browser `watchPosition()` for GPS. MapLibre GL JS renders a MapTiler basemap and zone overlays. Render invite QR codes with `qrcode`. |
-| Guest identity | Supabase anonymous sign-in. Use the session's user ID for membership and rejoin. Enable CAPTCHA and sign-in throttling for remotely accessible environments. |
-| Game backend | Supabase Postgres with PostGIS. Database functions exposed as RPCs validate state changes and make timing, distance, and eligibility decisions in one transaction. |
-| Live updates | Supabase Realtime sends changes to a lobby revision row. Clients use the revision to fetch an authorized state snapshot and refetch after reconnects or deadlines. |
-| Hosting | Cloudflare Workers static assets and Workers Builds for the HTTPS web app. Supabase hosts Auth, Postgres, Realtime, and the cleanup job. The first release needs no custom app server or long-running game process. |
-| Verification | Vitest for TypeScript logic, pgTAP for SQL rules and access policies, Playwright for multi-player browser flows, and GitHub Actions for pull-request checks. |
+| Round | Radius (m) | Start | End | Break (s) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 200.000 | 00:30 | 05:30 | 30 |
+| 2 | 170.000 | 06:00 | 10:00 | 26 |
+| 3 | 144.500 | 10:26 | 13:26 | 22 |
+| 4 | 122.825 | 13:48 | 15:48 | 19 |
+| 5 | 104.401 | 16:07 | 17:07 | 0 |
+
+### Outcomes and interruptions
+
+1. During round one, continue normal fix collection, acknowledgements and tracking warnings for **everyone**, even after a private elimination. The reveal publishes assignments and accumulated outcomes in one transaction. If the same deadline also finishes the match, send one finished snapshot.
+2. A confirmed elimination takes precedence over a tracking gap. At finish, each remaining hider with sufficient coverage survives. A remaining hider with insufficient coverage is unverified. A tagger with no recent usable fix cannot catch anyone.
+3. If at least one hider survives, the hiders win. If every hider is caught or disqualified, the taggers win. Otherwise the result is incomplete. If the combined tagger stream has insufficient coverage and a hider would win, mark the match incomplete. Record a reason code for each incomplete result.
+4. A dropped connection never pauses the match. Before start the leader can remove a member and invalidate the old invite, hand leadership to another member or cancel. An absent leader may rejoin with the same guest session. An abandoned waiting lobby expires after 30 minutes without a member heartbeat, with a two-hour absolute lifetime. During play the server clock runs independently of the leader.
+5. Offer **Stop sharing** to every player at all times. Stop local watches immediately. Before start this clears readiness. During play remove that player's latest fix and evidence when the request reaches the server. Apply normal gap rules, allow a fresh consent and fix on return, and keep withdrawal private during round one. Loss of the guest session prevents reclaiming that seat by nickname or QR alone.
+
+## Location and fairness
+
+### Browser behavior
+
+Explain the purpose, retention, foreground requirement, map provider and stop control before requesting permission. Use HTTPS on phones. A local dev server reached through plain HTTP on a LAN IP is unsuitable for this test. Start `watchPosition` with high accuracy, zero cache age and a finite timeout. Retain the newest reading in memory. If the last capture is over 6 seconds old, try one fresh `getCurrentPosition` at a time, with backoff. Avoid resubmitting a cached capture as fresh evidence. Report denied permission, timeout, weak signal and network loss separately.
+
+A watch has no guaranteed sampling interval. Hidden pages may stop receiving fixes. On return to the foreground, resync the phase and time, discard buffered movement and acquire a fresh reading. Offer a screen wake lock when supported and reacquire it on visibility changes if requested. Stop watches, timers and wake locks on exit. After the reveal, eliminated players switch to spectator sync without sending location. On final results, stop polling. [W3C Geolocation](https://www.w3.org/TR/geolocation/) · [MDN watchPosition](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation/watchPosition) · [Screen Wake Lock](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API)
+
+### Server adjudication
+
+These are proposed detection rules for a casual game. Accuracy is an estimate in meters. GPS drift, walls, device differences and spoofed coordinates remain limitations. Field evidence determines whether a particular catch setting is playable. [MDN accuracy](https://developer.mozilla.org/en-US/docs/Web/API/GeolocationCoordinates/accuracy) · [PostGIS ST_DWithin](https://postgis.net/docs/ST_DWithin.html)
+
+1. **Accept one new reading per heartbeat.** Check membership, phase, round, unique fix ID, finite WGS84 coordinates, positive accuracy and monotonically increasing capture time. Keep fix deduplication and preflight checks independent of public revision. Use `geography(Point,4326)` with longitude first. Compare against the database clock after locking. Send capture time adjusted by the client's measured server offset. Reject samples older than 10 s, over 2 s in the future or captured outside the current active interval. Use server receipt time for coverage. Treat device time as an input to validate, never as authority to reopen a phase.
+2. **Qualify a fix.** Start with `accuracyM ≤ min(15, catchM / 2)`. Require this for readiness, coverage and scoring. In the waiting room require the uncertainty circle entirely within the initial circle. A rejected, old or missing fix cannot increment evidence. A new poor-quality measurement invalidates pending evidence for that player. Expire all pending evidence after 10 s. A heartbeat without a new reading does not refresh any timer on a fix.
+3. **Classify the boundary.** Let `d` be distance to the center, `a` accuracy and `R` current radius. Inside means `d + a ≤ R`. Outside means `d − a > R`. All other readings are uncertain. Require two consecutive outside readings from the same hider, 2–10 s apart, for disqualification. An inside or uncertain reading resets the exit streak. An uncertain player cannot participate in a catch. Show a local “Move inward” warning near the edge.
+4. **Evaluate proximity on either player's update.** Check exits first. For each eligible tagger–hider pair, both newest fixes must be inside, at most 10 s old, captured within 5 s of each other and at most `catchM` apart using `ST_DWithin`. Store a first observation with both fix IDs and times. Confirm only on another qualifying observation within 10 s where **both** IDs have changed and each capture is at least 2 s newer than its first. An asynchronous update reusing one still-valid counterpart may wait for the other fix. A measured separation over the threshold, loss of eligibility or expiry clears that pair. Start a new streak with the next qualifying observation.
+5. **Commit once.** Exits take precedence over catches in the same evaluation. Earlier committed terminal outcomes stand. If multiple taggers qualify simultaneously, record one catch with the lowest immutable tagger seat ID for deterministic attribution. Remove evidence involving an eliminated hider. Clear all fixes and evidence between rounds. Keep only the minimum timestamps and counters needed for coverage and retry handling.
+6. **Measure gaps.** For each active interval, examine the time from start to first accepted fix, between accepted fixes, and from last accepted fix to end. Include the entire interval if no fixes arrive. A gap over 30 s or an entire round without a fix marks coverage insufficient permanently. At 10 s show a warning. Apply the same interval calculation to the union of all tagger fixes to detect total loss of tagger coverage. Calculate gaps incrementally and finalize tails even with zero clients. Breaks and dispersal are excluded.
+
+## Architecture
+
+### Decision record
+
+**Proposed for v1** · The maintainers own these choices. The scale target is up to 20 players per lobby and a pilot of five simultaneous full lobbies. Confirm capacity on the selected provider tiers before admitting that load.
+
+| Component | Decision and rationale | Revisit when |
+| --- | --- | --- |
+| Mobile client | React, TypeScript in strict mode, Vite, React Router, npm. MapLibre GL JS with MapTiler tiles. Generate QR codes locally with `qrcode`. Use the phone camera's normal URL handler. | Field trials show map performance or availability problems on target phones. |
+| Identity | Supabase anonymous Auth, Turnstile for hosted signup, same-browser session recovery. Use a separate random seat ID in public responses. | Players need cross-device recovery or persistent profiles. |
+| Game authority | Supabase Postgres, PostGIS and narrowly scoped RPCs. One transaction serializes updates within each lobby. A single scheduled job processes overdue phases and cleanup in bounded batches. | Lock waits or compute exceed the load budget after profiling. Consider a per-room process only after measuring. |
+| Updates | One foreground heartbeat every 3 s per player during play, with an optional fresh fix and the client's latest public revision. Return a snapshot on change. Use the same cadence for waiting and spectating. Fetch immediately on resume and phase deadlines. | If healthy devices miss the 5 s propagation target, measure private Realtime invalidations with heartbeat recovery. |
+| Hosting and delivery | Cloudflare Workers static assets for HTTPS. GitHub Actions runs tests and orchestrates Supabase migrations followed by Wrangler deployments. One deployment workflow per target avoids competing release triggers. | Add a gateway if measured abuse or privileged server integrations require one. |
+| Verification | Vitest, pgTAP, API integration tests with real guest tokens, Playwright and a synthetic load runner. | Reassess after each field trial and incident. |
+
+The earlier Realtime design required a second delivery path, reconnect handling and a permissioned publication. Frequent client requests already give us an update channel. Polling trades up to one interval of extra latency for fewer moving parts. A strict deadline refresh handles the reveal. Measure battery consumption and payload volume. Keep game tables out of Realtime publications. Supabase documents limitations on row filtering for delete events. [Postgres Changes](https://supabase.com/docs/guides/realtime/postgres-changes)
 
 ```mermaid
 flowchart LR
-    Site[Cloudflare Workers static assets] --> Phone[Phone browser]
-    Phone -->|Guest session| Auth[Supabase Auth]
-    Phone -->|Authenticated commands and snapshots| RPC[Postgres functions and PostGIS]
-    RPC -->|Lobby revision| Live[Supabase Realtime]
-    Live -->|Refetch state| Phone
-    Tiles[MapTiler basemap] --> Phone
+    Web[Cloudflare static assets] --> Phone[Phone browser]
+    Tiles[MapTiler] --> Phone
+    Phone -->|Guest login| Auth[Supabase Auth]
+    Phone -->|HTTPS with guest JWT| API[Supabase Data API]
+    API -->|Versioned RPC| Rules[Postgres rules and PostGIS]
+    Rules -->|Member snapshot| Phone
+    Cron[Supabase Cron] -->|Advance and purge| Rules
 ```
 
-Put the authority in Postgres so a refresh, a disconnected leader, or multiple phones reaching the timer at once cannot create conflicting outcomes. SQL concentrates the game rules in one place, so keep the functions small and use database tests for changes to them. Revisit the design if per-lobby transaction locks or Realtime fan-out become bottlenecks. [MDN geolocation](https://developer.mozilla.org/en-US/docs/Web/API/Geolocation/watchPosition) · [Supabase anonymous sign-in](https://supabase.com/docs/guides/auth/auth-anonymous) · [PostGIS on Supabase](https://supabase.com/docs/guides/database/extensions/postgis) · [Supabase Realtime](https://supabase.com/docs/guides/realtime/postgres-changes)
+### Database ownership and invariants
 
-### Data and API contracts
+Use a dedicated exposed `api` schema for versioned RPCs and an unexposed `game` schema for data and helpers. Keep extension functions schema-qualified. Only public projections cross the API boundary. Commit numbered SQL migrations, role grants, indexes, deterministic synthetic fixtures and pgTAP assertions together.
 
-| Data | Purpose |
+| Relation in `game` | Required fields and constraints |
 | --- | --- |
-| `lobbies` and `memberships` | Lobby code, leader, settings, guest IDs, display names, readiness, and roster lock. Use a separate random invite token for the QR and rate-limit short-code lookups. |
-| `matches` and `rounds` | Frozen settings, current phase, round number, center and radius per round, and server start and end times. States progress through waiting, active round, intermission, and finished. |
-| `assignments` and `outcomes` | Server-only tagger selection and eligibility, catches, disqualifications, and final results. An elimination is permanent for the match. |
-| `latest_locations` and `rule_evidence` | Private recent fixes, accuracy, timestamps, short-lived proximity and boundary evidence, and tracking coverage. |
-| `lobby_revisions` | A lobby ID and monotonically increasing revision. Joined members can read and subscribe to updates. No positions or roles in the row. Suppress revisions caused solely by hidden first-round outcomes. |
+| `lobbies` | UUID primary key, leader seat, status, settings, settings version, public revision, invite digest and code digest, creation, activity and expiry times. Unique active invite and code digests. Use the lobby row as the serialization lock. |
+| `members` | Lobby, opaque seat UUID, guest subject, normalized nickname, readiness version, last heartbeat and ready-fix receipt. Unique seat, guest and case-folded name within lobby. Partial unique guest index for current participation. Release participation at terminal state or removal. |
+| `matches` | One per lobby. Frozen ruleset version, center, schedule anchor, phase, current index, next deadline, revealed time, terminal reason and result. Index due nonterminal matches by deadline. |
+| `rounds` | Primary key (match, index), start, end, radius and break. Positive durations, contiguous schedule with breaks, strictly decreasing radii. |
+| `assignments` and `outcomes` | One immutable role per match seat. At most one terminal outcome per match seat. Store round, reason, decision time and optional tagger seat. Foreign keys must keep seats within the same match. |
+| `latest_fixes`, `pair_evidence`, `exit_evidence` | One latest fix per seat, one pending row per ordered pair or hider. Scope by match and round. Index expiry. Store short-lived times and IDs for proof, never a movement trail. |
+| `coverage` | Last qualified receipt, round sample count and persistent gap flags per seat plus the aggregate tagger stream. Carry flags across rounds. |
+| `request_keys`, `rate_buckets` | Actor, operation, request UUID, keyed command digest, outcome reference and expiry. Separate short-lived fix identifiers and capture watermark. Store neither request bodies nor individual location hashes in command history. |
 
-| RPC | Contract |
-| --- | --- |
-| `create_lobby`, `join_lobby`, `set_ready` | Create or resume guest membership, check invite validity, and mark a player ready after validating a recent fix inside the starting zone. Ready checks can refresh until the leader starts. Lobby create/join retries should return the existing result for the same request ID. |
-| `update_settings`, `start_match` | Leader-only. Validate all settings and readiness at start. Lock the lobby before freezing the roster and writing the assignments, deadlines, and zone schedule. |
-| `submit_location` | Derive the player from the session. Accept round ID, fix ID, coordinates, reported accuracy, and capture time. Return a generic acknowledgement for valid round-one submissions regardless of hidden assignment or outcome. |
-| `get_lobby_state` | Validate membership, advance any elapsed deadlines, and return the server time, current phase and deadline, applicable zone, roster, and permitted results. Include tagger identities only after the first deadline. |
+**Transaction order**
 
-All state-changing RPCs derive actor identity from `auth.uid()` and validate membership and phase. Enforce the sample rate and validate coordinate, accuracy, and timestamp ranges on the server. Lock the match row before adjudication and state transitions. Deduplicate location retries by player and fix ID, and reject old-round or out-of-order samples. Write outcomes once per player with a database uniqueness constraint. On an eligible fix, evaluate outside-zone evidence before proximity, and evaluate proximity when either participant moves. Use server time for deadlines. Advance elapsed phases on authenticated state fetches and commands, deriving each next phase from the previous deadline. Clients refresh at deadlines and after a visibility change. Delayed requests cannot extend a round or replay old fixes.
+1. Derive the actor from the verified guest JWT. Check input shape, throttle and verify access before acquiring expensive locks. For create/join serialize by guest before locking the lobby. For existing lobby work lock the lobby first, then recheck membership and privileges. Use the same lock order in all paths, including cleanup.
+2. Sample `clock_timestamp()` after the lock. Advance every elapsed boundary in order, closing coverage and purging evidence at each transition. Anchor future phases to the persisted schedule. Lock waits and delayed callbacks cannot add time. A stale command returns a structured error **after committing** any due transitions. An uncaught exception would roll those transitions back. [PostgreSQL row locking](https://www.postgresql.org/docs/current/explicit-locking.html) · [PostgreSQL clock functions](https://www.postgresql.org/docs/current/functions-datetime.html)
+3. Resolve retries before mutating. Validate the expected settings version, round and eligibility. Apply one command, evaluate evidence, settle wins and increment the public revision only for a visible change. Construct the authorized response from the same transaction. A retry returns the original operation reference and current permitted state. Never replay an old snapshot or duplicate a score. For leave or cancel, permit only the original caller to retrieve a minimal receipt after losing membership.
+4. Run a Cron sweep every minute using bounded batches of due rows with `FOR UPDATE SKIP LOCKED`. Call the same transition function. Repeat on the next tick if busy. Alert on overdue work. Deadlines apply on the next request even when Cron is late. Provision a separate expiry pass for stale data. Test the jobs under their actual database roles. [Supabase Cron](https://supabase.com/docs/guides/cron/quickstart)
 
-### Location accuracy and privacy
+## API contract
 
-- Keep the game open in the foreground. Ask for location before readying up, start `watchPosition()` after consent, and send fresh changes at most every three seconds. Show an actionable warning when fixes go stale. Never treat stale fixes as evidence of a catch or a boundary exit.
-- Use PostGIS `geography` distances in meters. To catch a hider, require two distinct observations from each player within the configured distance, with fixes no more than 5 seconds apart and 10 seconds old at evaluation. Start with a reported accuracy limit of the smaller of 15 m and half the catch distance. For boundary exits, require two consecutive fresh fixes whose reported accuracy margins are entirely outside the circle. Reset evidence on a reliable contrary fix or a round transition. Recheck these thresholds with real phones before treating them as stable.
-- On reconnect, use the same guest identity and resume with a fresh fix. An uninterrupted gap of more than 30 seconds without a usable fix during active play makes an otherwise surviving hider's result unverified. Apply coverage bookkeeping to every participant identically before the reveal so the UI does not expose assignments.
-- Keep roles, raw location, and hidden outcomes in private schema tables. Allow members to read only the revision row through RLS and send snapshots through a membership-checked RPC. Grant RPC execution explicitly, lock down `SECURITY DEFINER` search paths where needed, and exercise cross-lobby and pre-reveal access tests.
-- Store only the latest positions and the short-lived evidence needed to make decisions. Clear them on match finish and use a scheduled cleanup for abandoned matches. Expire results, lobbies, and unused guest accounts after a proposed 24 hours, with cleanup respecting active matches. Keep coordinates, invite tokens, and role assignments out of application logs, analytics, and public issue reports. Other players and the leader see outcomes and their own map position.
-- Browser coordinates can be inaccurate or spoofed. Start with consenting friends in an agreed outdoor area away from roads or restricted spaces. Verify foreground tracking and screen-lock recovery in the field. [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security) · [Supabase Cron](https://supabase.com/docs/guides/cron)
+W00 owns the end-to-end fixtures, TypeScript request and response schemas and a version manifest. Expose POST RPCs in schema `api` with names ending in `_v1`. Use one JSON argument named `input`, UUIDs for IDs, RFC 3339 UTC timestamps with milliseconds, integer seconds for durations and explicit meter units. Every call requires a guest session. Requests containing a claimed actor, role, outcome or server time are invalid. Define allowlists per operation.
 
-## Development and deployment
-
-The foundation pull request adds a pinned Node LTS version, lockfile, `.env.example`, Wrangler config, `supabase/` migrations, and CI. It should document and support `npm ci`, `npx supabase start` (requires Docker), `npm run dev`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`. Local tests use seeded users and simulated coordinates. Remote phone testing uses an HTTPS URL.
-
-| Environment | Setup |
-| --- | --- |
-| Local | Vite plus local Supabase. Use synthetic fixtures and an optional development map key. Reset the database from migrations and seed data. |
-| Staging | A stable HTTPS Cloudflare Worker at `workers.dev`, connected to a `staging` branch, with a separate Supabase project and separate map key. Use it for multi-phone sessions and migration rehearsals. |
-| Production | A separate Worker connected to `main`, with a dedicated Supabase project. Enable the build connection after the initial database and first production release pass staging checks. Start with the provided HTTPS hostname. |
-
-1. **Provision** · A maintainer creates both Supabase projects and applies the repository migrations, enables anonymous sign-in and CAPTCHA, and verifies cleanup. Keep production admin access limited to maintainers.
-2. **Configure** · Set the environment-specific `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_MAPTILER_KEY`, and `VITE_TURNSTILE_SITE_KEY` as public build variables. Restrict each map key and CAPTCHA configuration to its intended origins. Keep database connection strings, CAPTCHA secrets, and service-role credentials out of the frontend bundle and repo. Use a development or staging key for local phone testing. [MapTiler key restrictions](https://docs.maptiler.com/guides/developer/credentials/api-key/)
-3. **Build** · Connect Cloudflare Workers Builds to GitHub and use `npm run build`. Serve `dist/` as static assets with SPA fallback so `/join` works when opened from a QR code. Treat unreviewed fork PRs as CI-only. Use the staging branch for shareable previews and staging data. [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) · [SPA routing](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/)
-4. **Release** · Rehearse database changes on staging, then apply backward-compatible production migrations before the corresponding production frontend deploy. Smoke-test invite links, location permissions, role reveal, and round rollover on iOS and Android. Record the migration and deployment versions. Roll back a frontend release to its previous known-good deployment. Fix database issues forward when possible, and schedule breaking migrations after active matches end.
-5. **Operate** · Review request errors, database latency, Realtime reconnects, GPS-quality and rejected-fix counts, and cleanup failures. At 20 players and one fix per three seconds, an active lobby generates about 7 position submissions per second. Measure a full 20-player lobby before expanding concurrent access. Review provider quotas and pricing before the beta. [Supabase Realtime limits](https://supabase.com/docs/guides/realtime/limits)
-
-## Contributor backlog
-
-| Issue | Work and acceptance criteria | Depends on |
+| RPC base name | Input in addition to `requestId` | Successful behavior |
 | --- | --- | --- |
-| Foundation and staging | Scaffold the web app and Supabase locally. Add CI, example configuration, seed fixtures, and an HTTPS staging deploy. A fresh clone builds and CI runs without production credentials. | — |
-| GPS and map field test | Build a temporary staging-only map and location quality display. Use iOS Safari and Android Chrome outdoors to measure sample intervals and accuracy, test GPS permission denial and screen-lock recovery, and record findings using aggregate measurements. | Foundation |
-| Lobby and QR | Implement guest sessions, leader settings, roster, readiness, invite links, and same-browser reconnect. Two phones can join by QR and code. Join retry avoids duplicate memberships and a non-leader cannot start. | Foundation |
-| Round engine and reveal | Implement server-side role assignment, phases, deadlines, revision notifications, and snapshots. Tests confirm no pre-reveal role or outcome leaks and one transition under concurrent requests. | Foundation, lobby RPC contract |
-| Live map and adjudication | Integrate the map with active and next zones. Implement server-side catch and boundary evidence, GPS warnings, and reconnect behavior. Automated tests cover exact distance, poor accuracy, stale fixes, out-of-bounds taggers, and shrink transitions. | GPS field test, round engine contract |
-| Results and privacy | Build the results screen and expiry job. Verify unverified outcomes, location deletion, result expiry, and cross-lobby access restrictions. | Round engine, adjudication |
-| Playtest and production release | Run automated and real-device checks. Play one default match and one custom-duration match end to end. Validate at least one real catch, boundary disqualification, reconnect, and role reveal. Record defects and release only after the checks pass. | Previous issues |
+| `create_lobby` | `name, settings, inviteToken, joinCode` | Create the leader's seat and waiting lobby. Leader browser generates a 128-bit opaque token and an 8-character unambiguous random code with Web Crypto. Validate format and store digests. On collision regenerate. |
+| `join_lobby` | `name` and exactly one of `inviteToken, joinCode` | Resolve invite, check capacity and phase, return seat and snapshot. Same-session re-entry resumes the existing seat. |
+| `resume` | Optional `lobbyId` | Return own current lobby or authorized unexpired results for a known lobby. Works after invite revocation. |
+| `manage_lobby` | `lobbyId, settingsVersion, action` and action-specific payload | Leader actions `replace_settings`, `rotate_invite`, `remove_member`, `transfer_leader`, `cancel`. Rotation uses a fresh token and code. A waiting non-leader can `leave`. On removal or leadership transfer, revoke the current invite immediately. The remaining leader can issue a new invite. Recheck permissions under lock. |
+| `set_ready` | `lobbyId, settingsVersion, ready` and preflight fix when true | Validate inside zone, GPS quality and freshness. Store readiness and receipt time. Keep preflight coordinates transient. Heartbeats refresh the ready check. |
+| `start_match` | `lobbyId, settingsVersion, expectedRevision` | Leader only. Check exact roster and settings, all ready under that version, all ready fixes within 10 s. Return the one frozen match and dispersal deadline. Revoke invites. |
+| `sync` | `lobbyId, knownRevision, roundIndex, fix?` | Advance time, refresh heartbeat, optionally process a new fix, return clock, phase deadline, own tracking quality and snapshot if changed. Use null revision for a full fetch and null round outside active play. |
+| `stop_tracking` | `lobbyId` | Invalidate latest fix and pending evidence. Revoke readiness if waiting. Re-establish tracking with explicit consent and a new, later capture. |
 
-Start with foundation. Once its interfaces are agreed, contributors can take the lobby, round engine, and map work in parallel. Open an issue per backlog row, claim one before starting, and use a branch and pull request linked to that issue. Keep PRs focused and include verification steps. Include screenshots for UI changes and a replayable fixture for rule changes. Require green CI and a reviewer before merging. Put schema changes in committed migrations and update this plan when the group changes a game rule or deployment decision.
+**Client screens and routing** · `/` offers create or join, `/join` handles the QR or short code, and `/lobby/:id`, `/match/:id` and `/results/:id` render authorized state. The route ID is the lobby UUID throughout. Use the server phase to correct a stale route after reload or deep linking. On expiry explain how to return home. Show a retry option when the server is unavailable. Give the live view a large timer, distance to the edge, a legible status and one-tap access to Stop sharing. Never encode role or outcome in navigation.
 
-## First release acceptance checks
+**Canonical wire examples** · UUIDs and coordinates below are synthetic. A fix has the same fields in preflight and play. The sample response represents a round-one heartbeat that leaves public revision 12 unchanged.
 
-- **Lobby** · QR and code open the correct lobby from two phones. A reload preserves identity. A late join, duplicate start, and unauthorized settings change are handled correctly.
-- **Rules** · A default game and a custom game run to completion. Exactly `n` taggers are assigned, all participant-facing data hides roles and eliminations through round one, and the reveal is atomic. The zone shrinks in every later round. Eligible proximity and boundary violations yield exactly one outcome per hider.
-- **Recovery** · Clock skew, retries, a dropped Realtime connection, and a leader disconnect do not change outcomes. Denied or stale location produces clear feedback. Missing GPS coverage cannot count as a verified win.
-- **Privacy and capacity** · Direct database reads and subscriptions cannot expose another lobby or raw locations. Finished and abandoned matches follow the deletion policy. A 20-player synthetic session stays responsive and logs contain no coordinates or invite tokens.
-- **Deployment** · Staging and production use different backends and keys. The HTTPS production QR route works on iOS Safari and Android Chrome. A maintainer knows how to roll back the frontend and identify the active database migration.
+```json
+{
+  "input": {
+    "requestId": "f317ee76-d511-44e0-9cd8-3bb1bf3d8930",
+    "lobbyId": "7ebdaeae-60e6-42dc-bb8b-44832c04b309",
+    "knownRevision": 12,
+    "roundIndex": 1,
+    "fix": {
+      "fixId": "aa0f2d03-3c4b-4af5-8d5b-b8eff3a45bc2",
+      "lat": 0.001,
+      "lng": 0.002,
+      "accuracyM": 6,
+      "capturedAt": "2026-12-15T10:01:02.000Z"
+    }
+  }
+}
+```
+
+```json
+{
+  "ok": true,
+  "serverNow": "2026-12-15T10:01:03.000Z",
+  "deadline": "2026-12-15T10:05:30.000Z",
+  "revision": 12,
+  "tracking": "good",
+  "snapshot": null
+}
+```
+
+- **Envelope** · Every success has `ok`, `serverNow`, `deadline`, `revision`, `tracking` and `snapshot`. Use null for an inapplicable deadline or tracking status. Return a full authorized snapshot for successful commands and resume. For a successful leave, return a minimal acknowledgement with a null snapshot and revision. Sync may omit the snapshot value by returning null only when its client's revision is current. Start the client on a full fetch. For an outdated active round, discard the fix and send `PHASE_CHANGED`. Resync immediately with no fix.
+- **Settings** · `{center:{lat,lng}, startRadiusM, shrinkPct, catchM, taggerCount, roundSeconds[]}`. In snapshots include the lobby ID, self seat, leader seat, settings version, settings, public roster, phase, match ID, round index, current and next radii, deadline, and public revision as applicable. Render names as plain text, trim and normalize them, require 1–24 visible characters and reject control characters.
+- **Redaction** · Build each projection from allowed fields. Before reveal omit assignments, outcome counts, tagger coverage, pair state, catcher IDs and elimination fields entirely. Limit own tracking to `good`, `weak`, `stale` or `off`, derived independently of role. Expose readiness in the waiting room only. After reveal add roles, visible outcomes and own eligibility. At finish add team result and reasons. Omit the center from stored results. No raw player fixes, guest subjects or invite material in any projection.
+- **Errors** · Expected errors return `{ok:false, code, retryAfterMs?}`. Define `INVALID_INPUT`, `INVITE_UNAVAILABLE`, `NAME_TAKEN`, `NOT_MEMBER`, `FORBIDDEN`, `STALE_VERSION`, `NOT_READY`, `PHASE_CHANGED`, `RATE_LIMITED`, `CAPACITY_REACHED` and `REQUEST_CONFLICT`. Invalid, expired and unknown invites share a response. On stale version or phase fetch fresh state. Refresh an expired JWT once. Respect retry delays and use bounded exponential backoff with jitter on transient failures. Discard stale fixes. Sanitize database exceptions.
+- **Replay and ordering** · Reuse one command UUID on network retry. Reject conflicting payloads with the same actor, operation and UUID. For sync deduplicate fixes by ID and watermark, acknowledging retries without extending coverage. Reject a delayed pre-withdrawal fix using a server cutoff. One in-flight sync per lobby per client. Coalesce timers, ignore older revisions and discard older clock samples. Estimate server offset using the request midpoint and count down with a monotonic clock. At zero show “Syncing” until a verified response arrives.
+- **Invite handling** · Use an HTTPS link of the form `/join#<token>`. Capture the fragment in memory and replace the history entry immediately. Show a code fallback. Only the leader's session can redisplay original invite material from session storage. After storage loss or leadership transfer rotate the invite. Regenerate QR on rotation and clear invite state at start. Resolve a valid invite into membership before serving any lobby state. Recheck membership on every sync.
+
+### Security and data lifecycle
+
+- Limit Data API exposure to the intended schema. Revoke default table and function privileges for `PUBLIC`, `anon` and `authenticated`. Grant schema usage and explicitly listed entry points to `authenticated`. Use invoker wrappers with narrowly granted private definer routines, a dedicated least-privilege owner, empty `search_path`, qualified names and explicit `auth.uid()` checks. Keep privileged helpers inaccessible to the API. Apply RLS as defense in depth, test the effective owner policies, and deny raw table access. Anonymous Supabase users receive the authenticated database role. [Securing the API](https://supabase.com/docs/guides/api/securing-your-api) · [Function privileges](https://supabase.com/docs/guides/database/functions) · [RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
+- Enable Turnstile and test shared Wi-Fi admission. Supabase documents a default anonymous signup limit of 30 requests per hour per IP. Reuse existing sessions. Start with database-enforced per-guest limits of 5 creates/hour, 10 join attempts/minute, 20 management commands/minute and 60 syncs/minute with a small burst allowance. Keep withdrawal available. Enforce limits before costly spatial queries. Client controls alone cannot protect direct RPCs. [Guest accounts and cleanup](https://supabase.com/docs/guides/auth/auth-anonymous) · [CAPTCHA](https://supabase.com/docs/guides/auth/auth-captcha)
+- Treat public browser keys as visible. Keep service credentials in protected environments. Use a restrictive, tested Content Security Policy, same-origin geolocation permission, frame protection, origin-only cross-origin referrers and no caching for private responses. Allow the correct map, authentication, Turnstile and worker origins. Map requests can disclose the viewed area to the tile provider. Preserve required map attribution. [MapTiler origin controls](https://docs.maptiler.com/guides/developer/credentials/api-key/) · [Attribution](https://docs.maptiler.com/guides/map-design/attribution/add-attribution/)
+- Avoid coordinates, tokens, JWTs, display names, role data and request bodies in logs, traces, crash reporting, screenshots and analytics. Inspect database and provider logs using synthetic canary values. Verify cancellation and expiry against live tables, logs and backups. Document provider retention separately from application deletion.
+- Expire stale fixes and evidence from use at 10 s. Purge expired rows on a minute sweep, with a target of two minutes on healthy infrastructure. Remove fixes and evidence on withdrawal, phase exit or termination. Purge map center and invite digests at termination, including copies in settings or command receipts. Keep center columns nullable for terminal records. Restrict hashes of low-entropy codes to protected tables and omit coordinate-bearing fields from stored retry fingerprints. Use a keyed digest of the full canonical payload for commands whose conflict checks require those fields, with the key stored outside the tables. Discard retry keys and results after 24 hours. Hourly, delete unused anonymous accounts inactive for 24 hours with no current or retained membership, including abandoned signups. Use an activity watermark for all signed-in guests, including guests awaiting a seat. Recheck under lock, batch deletes and verify that a deleted identity cannot access RPCs with an unexpired token. Keep permanent accounts outside the cleanup scope.
+- Model the benefit of server authority accurately. The server can enforce timing, authorization and consistency. It cannot prove physical presence from browser-supplied GPS. Keep the pilot invitation-only and avoid ranking or prizes based on these readings.
+
+## Worker assignments
+
+### How to run the build
+
+Use one branch and one isolated checkout per worker. The integration owner records the base commit, task owner, dependencies, PR and evidence for each ID in GitHub Issues or a shared task board. Each worker reads the full rules and relevant contracts first. A dependency means the named change has landed on the integration branch. Workers with disjoint paths in the same wave may run together.
+
+| Wave | Start after | Assignments |
+| --- | --- | --- |
+| 0 | Current docs | W00 foundation and contract |
+| 1 | W00 | W01 database, W02 browser transport, W03 location and map, W04 delivery |
+| 2 | Named dependencies below | W05 lobby rules, W06 match clock, W07 lobby UI, W08 live UI |
+| 3 | W05 and W06 integrated | W09 scoring and W10 privacy jobs. W11 wires the client when UI dependencies land. |
+| 4 | Integrated game | W12 adversarial and multiplayer tests, W13 load tests, W14 field trials and release |
+
+**Shared files** · W00 creates the root package, lockfile, tooling, route slots, contract types and fixtures. After W00 the integration owner handles shared dependency changes, generated types, route registration, shared fixtures and contract amendments. Reserve a unique timestamp prefix per database change under `supabase/migrations/`. Merge schema and grants before their consumers. Workers may write tests with mocks for independent features, but integration checks must run against migrations applied in order. Never edit a migration already applied to a shared environment.
+
+**Integration boundaries** · W01 publishes signatures for private helpers before W05 and W06 start. W05 owns lobby writes and membership resolution. W06 owns the single snapshot builder, assignment, clock and terminal reducer. W09 connects the public sync and resume endpoints to those helpers. W10 calls the same reducer from scheduled jobs. W00 defines the browser ports for transport, location and map so W07 and W08 can mount screens without editing the router. Pin fixtures to the API and ruleset versions.
+
+### Work packets
+
+Each row names the exclusive paths, output and tests. Paths and commands below describe the intended scaffold. The repository currently has documentation only.
+
+| ID and dependencies | Ownership and implementation | Completion evidence |
+| --- | --- | --- |
+| **W00** · first | Root tooling, `src/app/`, `src/contracts/`, `tests/fixtures/`, `supabase/config.toml`, `.github/workflows/ci.yml`. Pin supported Node LTS, npm, Supabase CLI and Wrangler. Scaffold React, strict TS, lint, local Supabase, versioned inputs and projections, fake clock, sample snapshots for each phase and script names below. Document local setup and placeholders in `.env.example`. | A clean clone starts, builds and passes CI with synthetic fixtures. Validate both JSON examples and reject a sealed snapshot containing roles. Export typed interfaces so UI work can run with fixture data. |
+| **W01** · W00 | `*_schema.sql`, `supabase/tests/schema/`. Create schemas, PostGIS, relation constraints, indexes, grants, RLS and private auth, throttle, retry and lock helpers. Define the common migration interface and test-only clock strategy. | Schema and locking portions of T01 and T05. Demonstrate a fresh reset, real authenticated calls, denial of direct reads and role separation. |
+| **W02** · W00 | `src/transport/`, `tests/transport/`. Implement guest session reuse, CAPTCHA flow, typed RPC adapter, time estimation, retry handling, visibility resync, foreground scheduler and response ordering. | T02, T08 against fixtures. One poll loop survives React remounts, refresh and simultaneous triggers. |
+| **W03** · W00 | `src/location/`, `src/map/`, `tests/location/`. Implement permission UI, watch lifecycle, GPS quality, wake lock, map overlays, attribution, circle preview and text fallback. Provide a staging-only diagnostics view with aggregate measurements. | T06, T08. Demonstrate synthetic movement and cleanup. Schedule the early phone trial as soon as W04 lands. |
+| **W04** · W00 | `wrangler.jsonc`, `.github/workflows/release.yml`, `ops/`. Define two targets, isolated environment checks, HTTPS SPA fallback, headers, migration sequencing, smoke checks and rollback procedure. | T11. Dry run locally. Maintainer verifies staging with real credentials. Production promotion remains gated. |
+| **W05** · W01 | `*_lobby.sql`, `supabase/tests/lobby/`. Implement create, join, resume membership lookup, settings validation, management, invite rotation, preflight and readiness. Consume the contract for roster locking. | Lobby portions of T01–T03. Race the final seat, duplicate joins and stale settings. Verify invite expiry, readiness reset and leader transfer. |
+| **W06** · W01 | `*_clock.sql`, `supabase/tests/clock/`. Implement schedule, assignment, start, phase advancement, outcome reduction and projection helpers. Expose a private transition entry point shared by sync and Cron. Use seeded test data for membership. | Clock and projection portions of T03–T05 and T07. Verify exact default times, reveal, one-round finish and elapsed-phase replay. |
+| **W07** · W02, W03 | `src/lobby/`, `tests/lobby-ui/`. Build create, code and QR join, share, settings, validation, readiness, roster and leader controls against typed adapters. | T02–T03. Exercise missing permission, expired link, invalid zone and disabled start. |
+| **W08** · W02, W03 | `src/match/`, `tests/match-ui/`. Build dispersal, live map, deadline states, reveal, transition, spectator, cancellation and results views. Include safe stop and recovery controls. | T04, T07–T08. Check sealed fixtures, weak GPS, one-round results, long names and screen-reader announcements. |
+| **W09** · W05, W06 | `*_scoring.sql`, `supabase/tests/scoring/`. Implement sync, stop tracking, eligibility, evidence, coverage, outcomes and the final wiring of clock and lobby RPCs. Verify privilege grants for every endpoint. | T04–T09 against a reset database. Supply deterministic paired traces and race tests through independent clients. |
+| **W10** · W05, W06 | `*_retention.sql`, `supabase/tests/retention/`. Implement scheduled advancement, cancellation, short-lived data purge, guest cleanup, aggregate health checks and overdue alerts using W06 helpers. | T09–T10. Demonstrate safe repeated sweeps, missed ticks, job permissions and active-user protection. |
+| **W11** · W07–W10 | Integration owner, `src/app/`, generated bindings and root docs. Wire routes and real providers, verify migrations and replace test adapters in live builds. Keep simulated GPS and debug screens out of production. | Run existing local checks and manually verify T01–T10 ahead of W12 automation. Two separate guest sessions complete a short match through the actual browser app. |
+| **W12** · W11 | `tests/e2e/`, `tests/api/`. Automate Playwright contexts, public response inspection, authorization, clock races, reconnects and withdrawal. Test with controlled GPS and actual local Auth. | T01–T11. Publish sanitized CI results with failing seeds and exact expected versus observed states. |
+| **W13** · W11 | `tests/load/`. Build synthetic lobby, synchronized deadline, dropout and backpressure scenarios. Measure requests, bytes, DB lock wait and propagation. | T12. Provide results at 1 and 5 full lobbies and an evidence-based admission limit. |
+| **W14** · early W03 + W04, final W12 + W13 | Maintainer and human playtesters. Run early calibration, then release rehearsals, device matrix, provider quota review and production smoke test. Update rule defaults and release evidence through reviewed changes. | T11–T13 and all release gates. Record failures and retest after fixes. |
+
+### Worker prompt
+
+```text
+Implement HomieRun work packet <ID> from plan.md at base commit <SHA>.
+Read the rules, API contract, dependencies and assigned test IDs first.
+Verify the dependencies exist. Work in your own branch and assigned paths.
+Use the shared contracts. Coordinate changes to shared files with the integration owner.
+Keep production data and credentials out of the work. Use synthetic fixtures.
+Run the applicable checks and add regression coverage for your acceptance criteria.
+Return a focused PR with files changed, test commands and results, outstanding risks,
+and any dependency or interface change needed by the next worker.
+Report hardware, hosting or credential-dependent checks as pending until observed.
+```
+
+### Local build contract
+
+W00 defines the scripts, keeps `npm test` noninteractive and wires the SQL test directory into `supabase test db`. Later workers add their suites to the existing discovery paths. The integration owner keeps the README in sync with these commands. Use an isolated local Supabase project and ports per concurrently running checkout. The reset command below is for the local test database only.
+
+```sh
+npm ci
+npx supabase start
+npx supabase db reset --local
+npm run dev
+```
+
+Populate ignored `.env.local` with local public values before starting the web app. Supply an offline map fixture for CI. A second terminal runs the relevant checks.
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npx supabase test db
+npm run test:api
+npm run build
+npm run test:e2e
+```
+
+Use a Docker-compatible runtime for local Supabase and install the pinned Playwright browsers in CI. Fail on missing required suites once their owner lands. Run `npm run test:load` only on an explicitly configured isolated test target. Keep a production-host denylist and require an allowlisted test origin. [Supabase local development](https://supabase.com/docs/guides/local-development/cli/getting-started) · [Database testing](https://supabase.com/docs/guides/database/testing)
+
+## Acceptance tests
+
+Use synthetic coordinates, deterministic server time in private test helpers and separate browser contexts per guest. Production RPCs never accept a time override or forced role. For SQL distance fixtures use PostGIS projection from a known center and check the actual generated distance. Include cases just to either side of a threshold to catch unit or precision mistakes.
+
+| ID | Scenario and expected result |
+| --- | --- |
+| **T01** | A guest from lobby B, a logged-out caller and a removed member attempt every operation on A. No snapshot or state mutation succeeds. Direct table reads, RPC helper calls and role inspection fail. A leader cannot read assignments early. |
+| **T02** | Join by QR and manually with the same guest, reload, rotate invites, then race two guests for seat 20. Keep one membership per guest, invalidate old invites, admit only one final guest. A new guest cannot reclaim a name after start. Test a shared Wi-Fi signup burst. |
+| **T03** | Reject 0 or `m` taggers, durations outside limits, a too-small final radius, stale readiness and settings changes during start. Race two valid starts. Expect one schedule and exactly `n` different taggers. Exercise 3, 10 and 20 players, including `n = m − 1`. |
+| **T04** | While co-located during dispersal nobody scores. During round one eliminate a hider and compare snapshots, errors, revision changes and tracking replies with eligible peers given equivalent GPS quality. At 329.999 s roles remain hidden. At 330 s reveal roles and outcomes together. Also test all eliminated early and a single-round match. |
+| **T05** | Verify every row in the default schedule and a custom `[30,45]` schedule at the same radii. Active intervals are [30,60) and [90,135) seconds. Hold the lobby lock across a deadline and send an old-round fix. Advance using time after the lock, reject stale input and retain the transition. Skip multiple deadlines with zero clients, then reconnect. |
+| **T06** | With 25 m catch range, feed two good pairs 3 s apart at 24 m, 25 m and 26 m. Qualify the first two distances only. Repeat with a duplicated fix, one reused counterpart, 6 s pair skew, 11 s old sample, 13 m accuracy, withdrawn consent and impossible coordinates. Each invalid trace yields zero catches. |
+| **T07** | For radius 200 m and accuracy 5 m, readings at 195, 205 and 206 m are inside, uncertain and outside respectively. Two valid 206 m readings trigger one disqualification. Insert an uncertain reading to reset the streak. Confirm out-of-zone taggers cannot score, breaks suspend checks, and two taggers cannot double-score. |
+| **T08** | Simulate denied permission, stale GPS, screen lock, expired token, connection drop, clock skew, out-of-order replies, leader exit and resume. Check 30 s and 31 s gaps, no-fix rounds and all-tagger outage. Verify survivor, tagger victory and incomplete outcomes. |
+| **T09** | Retry start after a lost response, submit a repeated UUID with a different payload, replay an old fix after withdrawal and concurrently issue two syncs. No duplicated mutation, invalid coverage extension, state regression or leaked error detail. |
+| **T10** | Advance a fully abandoned lobby, expire results, repeat cleanup and simulate a missed Cron run. Check active guest protection, deletion of inactive anonymous accounts, removal of all coordinate copies and sanitized logs. |
+| **T11** | From a clean build, apply migrations twice, deep-link into the join page, verify target identifiers, headers, map loading and session recovery. Revert the frontend during a staged match and finish via the previous supported client. |
+| **T12** | Run for at least 30 minutes with game turnover, staggered traffic, simultaneous starts, synchronized deadlines and one reconnect wave. Meet the budget below. Measure DB and browser costs separately. |
+| **T13** | Complete the physical device protocol, including default and custom games, field-confirmed catch, shrinking boundary, disqualification and interruption recovery. |
+
+### Field protocol
+
+1. Use a safe open area with consent from testers. Mark known distances independently of the app. Test at least one current iPhone with Safari and one Android phone with Chrome. Record browser and OS builds, device models, connectivity and broad conditions. Also test a non-WebGL fallback. Keep only aggregate measurements and anonymized errors.
+2. Before integrating the game, stand still for five minutes, walk the boundary, switch tabs, lock and unlock each phone, and switch between Wi-Fi and mobile data. Measure median and 95th-percentile intervals, reported accuracy, rejected fixes, recovery time and battery use. Check readability outdoors and accessible text for the timer, warnings, roles and outcomes. Avoid announcing every second.
+3. At the default 25 m setting, run 20 known-close trials at 15 m and 20 known-far trials at 35 m. Hold each position for 15 seconds with clear starting conditions and reset evidence between trials. Swap phone roles. Repeat near the boundary at 10 m inside and 10 m outside. Separately characterize ambiguous readings at the exact threshold.
+4. **Proposed pilot gates** · At least 18 of 20 close trials detected within 15 s, zero catches in the far trials, zero disqualifications in inside trials and at least 18 of 20 confirmed exits outside. Test the smallest and largest offered catch settings with comparable margins. Narrow the supported range if needed. Record the sample size alongside each result.
+5. Play the full default schedule and a custom schedule with at least three participants. Verify that nobody learns a role early, all phones agree on results, and users can reach the next zone without rushing. Record missed catches, unfair calls and unclear instructions. Repeat failed cases with the chosen settings before launch.
+
+## Deployment and operations
+
+### Environments and delivery
+
+| Target | Infrastructure | Who can change it |
+| --- | --- | --- |
+| Local and pull request | Local Supabase, fake tile source, synthetic credentials and isolated browser contexts. | Every contributor. Fork checks use read-only repository permissions and zero hosted secrets. |
+| Staging | Dedicated Supabase project, HTTPS Worker, map key, Turnstile credentials, synthetic data and consenting testers. | Maintainer-triggered workflow on a reviewed commit. |
+| Production | Separate Supabase project and Worker, distinct origins, public keys and protected deployment credentials. | Maintainer promotes a staging-tested commit from `main` using a gated release workflow. |
+
+1. **Provision** · Pick a database region near the pilot, assess latency from phones, confirm project quotas, backup retention, map licensing and spending limits. Record target project references, Worker names, allowed origins and owner. Configure guest sign-in, CAPTCHA, exposed schemas, PostGIS, Cron and monitoring. Verify these settings through a repeatable configuration check.
+2. **Configure** · Public build variables are `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_MAPTILER_KEY` and `VITE_TURNSTILE_SITE_KEY`. Keep database connection credentials, Supabase management access, Cloudflare API tokens and Turnstile secret in their intended secret stores. Check the build for embedded secrets, simulator routes and cross-environment URLs. [Vite environment exposure](https://vite.dev/guide/env-and-mode)
+3. **Validate pull requests** · Require review, lockfile install, lint, types, tests, SQL reset and privilege checks, API tests, production build and browser smoke checks. Pin third-party actions by full SHA. Keep arbitrary PR code outside privileged workflows. Coordinate migration ordering before merging. [GitHub Actions security](https://docs.github.com/en/actions/reference/security/secure-use)
+4. **Stage** · Serialize deployments per environment. Verify project identity and migration history. Review the migration dry run, apply additive changes, verify RPCs with synthetic data, then build against staging values and deploy via pinned Wrangler. Serve `dist/` with `assets.not_found_handling = "single-page-application"`. Keep HTML revalidating and content-hashed assets cacheable. Test deep links on actual phones. [Supabase migrations](https://supabase.com/docs/guides/deployment/database-migrations) · [Cloudflare SPA routing](https://developers.cloudflare.com/workers/static-assets/routing/single-page-application/) · [Wrangler with GitHub Actions](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
+5. **Promote** · Record commit SHA, lockfile digest, rules version, migration head, smoke results and release owner. Check the same SHA passed staging. Rebuild with production public settings, verify the target again, apply compatible migrations, probe the existing client, deploy the Worker and record its version. Smoke-test via a private test lobby, then open admission. Keep the prior RPC and client bundle compatible for existing matches and cached tabs. Retire old versions only after clients drain or update.
+6. **Recover** · If migration fails, halt promotion, inspect actual migration history, repair with a reviewed forward change and rerun checks. For a frontend regression restore the last tested Worker version, check asset loading and complete an existing lobby. A Worker rollback leaves database changes in place. For corruption, close admission, preserve sanitized evidence, restore into isolation and validate counts, permissions and retention before a controlled cutover. Cancel compromised matches and purge expired location material before reopening. [Worker rollback](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) · [Supabase backups](https://supabase.com/docs/guides/platform/backups)
+
+### Capacity and observability
+
+The following are design targets awaiting T12. Set the maximum admitted matches in the database, serialize that check with match creation and reject excess starts with `CAPACITY_REACHED` and a retry delay. Start with one lobby until higher capacity is demonstrated.
+
+| Measure | Pilot target or action |
+| --- | --- |
+| Traffic | At 3 s cadence, 20 players generate about 6.7 syncs/s, 100 generate 33.3/s. A 1,027 s default game uses about 6,850 periodic requests per full lobby plus joins, deadline refreshes and retries. Load-test synchronized bursts as well as averages. |
+| Request latency | Healthy test network, p95 sync below 750 ms, p99 below 2 s, DB lock wait p95 below 100 ms. Track timeouts and server errors separately from intentional rule rejections. Target under 1% unexpected failures. |
+| Shared state | p95 visible change to other foreground phones within 5 s. At reveal, target p95 within 2 s of deadline on healthy connections. Compare after clock correction. Track GPS detection latency separately. |
+| Cost | Measure mean request and response bytes, map tile requests, auth signup rate, database CPU, storage and egress per match. Multiply measured cost by planned play sessions and check project limits before raising admission. [MapTiler plans](https://www.maptiler.com/cloud/pricing/) |
+| Data expiry | Alert on two missed minute sweeps, nonterminal rows more than two minutes overdue or expired position rows surviving the cleanup target. Check privileged scheduler failures and job duration. |
+| Incidents | Alert the designated maintainer on any confirmed data exposure, divergent results, sustained 5-minute server error rate above 1% with at least 100 requests, or sustained latency over budget. Track app version, rule version, phase and error category without personal identifiers. |
+
+**Failure procedures**
+
+- **GPS or map provider outage** · Show last sync age, accuracy state, text distance to boundary and time remaining. Use local geometry only for guidance. If location quality fails widely, pause admission and cancel affected matches when fairness cannot be recovered.
+- **Auth or database outage** · Show reconnecting, stop making outcome claims and discard expired readings. On recovery refresh the session and state. Reconcile elapsed rounds using the same clock and gap rules. Avoid replaying a backlog of fixes.
+- **Privacy or scoring defect** · Close admission using a server-controlled switch. Restrict the affected RPC immediately if it leaks data. Identify impacted versions, cancel affected matches, rotate exposed credentials where applicable, fix, rerun the failing scenario and verify cleanup before reopening.
+
+## Release gates
+
+Each unchecked item needs evidence in a release record. Include the exact SHA, target, owner, test date, results, known limitations and links to sanitized reports. Production readiness requires the checks below.
+
+- [ ] **Contract** · W00 examples, versioned snapshots and rule fixtures validated. The group has reviewed the gameplay defaults and the meaning of an incomplete game.
+- [ ] **Correctness** · T01–T10 pass with real local guest sessions, fresh migrations and concurrent requests. No open data leaks, duplicate outcomes or incorrect deadline transitions.
+- [ ] **Deployment** · T11 passes in staging, including the prior client, rollback rehearsal, backup recovery check and admission switch. Verify target isolation.
+- [ ] **Capacity** · T12 records the supported admission cap, provider headroom, measured costs and working alerts. Keep the cap at the highest demonstrated safe load.
+- [ ] **Field** · T13 passes on both phone families with the offered settings. Document foreground limitations, data use, supported browsers and the recovery path in the README.
+- [ ] **Launch** · Maintainer verifies production HTTPS, fresh QR join, access restrictions, reveal, deletion job and operational ownership in a controlled match before enabling the pilot.
