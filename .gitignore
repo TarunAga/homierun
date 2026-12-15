@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env*
+!.env.example
+*.local
+*.log
+coverage/
+playwright-report/
+test-results/
+supabase/.temp/
+supabase/.branches/
+.wrangler/
+.DS_Store

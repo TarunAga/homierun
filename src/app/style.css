@@ -1,0 +1,41 @@
+:root {
+  color: #f6fff8;
+  background: #102922;
+  font: 16px/1.5 system-ui, sans-serif;
+  --lime: #b5ff65;
+  --muted: #b5c9c1;
+  --line: #38534b;
+}
+* { box-sizing: border-box }
+main { width: min(90%, 1030px); margin: auto }
+header, footer, figcaption, nav, dl { display: flex; align-items: center; justify-content: space-between }
+header, footer { padding: 24px 0; border-bottom: 1px solid var(--line) }
+header strong { font-size: 1.35rem; letter-spacing: -1px; font-style: italic }
+header i { color: var(--lime); font-size: 1.5rem }
+header span, .eyebrow, dt, footer { font-size: .73rem; letter-spacing: .1em; text-transform: uppercase }
+header span, p, footer, dt { color: var(--muted) }
+.layout { display: grid; grid-template-columns: 1fr 1fr; gap: 8%; align-items: center; padding: clamp(28px, 7vw, 92px) 0 }
+.eyebrow, em, a { color: var(--lime) }
+h1 { font-size: clamp(3rem, 7vw, 5.5rem); line-height: .97; letter-spacing: -.07em; margin: .25em 0 }
+p { max-width: 38ch; margin: 0 }
+nav { gap: 7px; margin: 32px 0 20px }
+button { flex: 1; padding: 12px 0; border-radius: 10px; background: transparent; font: 700 1rem system-ui; border: 1px solid #55746a; cursor: pointer; color: inherit }
+button:hover, button:focus-visible { border-color: var(--lime); outline-offset: 4px }
+button[aria-pressed="true"] { background: var(--lime); color: #102922; border-color: transparent }
+dd { margin: 0; font-weight: bold; font-size: clamp(1.1rem, 3vw, 1.55rem); letter-spacing: -.04em }
+dl, figure { margin: 0 }
+figure { position: relative; overflow: hidden; border-radius: 28px; border: 1px solid var(--line) }
+svg { display: block; width: 100% }
+figcaption { position: absolute; bottom: 0; width: 100%; padding: 28px 18px 12px; background: linear-gradient(transparent,#0b201cf2); gap: 16px; justify-content: center; font-size: .8rem }
+figcaption span::before { content: ''; display: inline-block; width: 20px; vertical-align: middle; border-top: 2px solid var(--lime); margin-right: 7px }
+figcaption span + span::before { border-top: 2px dashed white }
+footer { border: 0; border-top: 1px solid var(--line) }
+.fallback { padding-top: 20vh }
+@media (max-width: 720px) {
+  main { max-width: 450px }
+  header, footer { padding: 14px 0 }
+  .layout { grid-template-columns: 1fr; gap: 24px }
+  nav { margin: 20px 0 12px }
+  dt { font-size: .65rem }
+  h1 { font-size: clamp(2.8rem, 13vw, 4.2rem) }
+}
