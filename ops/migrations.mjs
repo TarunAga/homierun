@@ -3,19 +3,24 @@ import { readdir } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { checkDatabaseUrl, releaseConfig } from './release-config.mjs'
 
-// v2.122.1 emits a Local | Remote | Time (UTC) table.
+// Pinned CLI JSON includes local and remote version strings, with blanks for missing versions.
 export function pendingMigrations(output, versions) {
-  const lines = output.split(/\r?\n/)
-  const header = lines.findIndex(line => /^\s*Local\s*\|\s*Remote\s*\|/.test(line))
-  if (header === -1) throw new Error('Could not read the migration history table.')
-  const rows = lines.slice(header + 1).filter(line => line.includes('|') && !/^[\s|+-]+$/.test(line))
+  let history
+  try {
+    history = JSON.parse(output)
+  } catch {
+    throw new Error('Could not parse the Supabase migration history.')
+  }
+  if (!history || !Object.hasOwn(history, 'migrations')) throw new Error('Supabase response omitted migration history.')
+  const rows = history.migrations ?? []
+  if (!Array.isArray(rows)) throw new Error('Unexpected Supabase migration history.')
   const pending = []
   const seen = []
   let encounteredPending = false
-  for (const row of rows) {
-    const match = /^\s*(\d{14})?\s*\|\s*(\d{14})?\s*\|/.exec(row)
-    if (!match) throw new Error('Unexpected migration history row.')
-    const [, local, remote] = match
+  for (const { local, remote } of rows) {
+    if (typeof local !== 'string' || typeof remote !== 'string') {
+      throw new Error('Unexpected Supabase migration history row.')
+    }
     if (!local || (remote && remote !== local) || (remote && encounteredPending)) {
       throw new Error('Local and remote migration histories diverge.')
     }
@@ -53,7 +58,7 @@ async function checkedMigrationPlan(operation) {
     return file.slice(0, 14)
   })
   if (new Set(versions).size !== versions.length) throw new Error('Duplicate migration versions.')
-  const readPending = () => pendingMigrations(runSupabase(['migration', 'list']), versions)
+  const readPending = () => pendingMigrations(runSupabase(['migration', 'list', '--output-format', 'json']), versions)
   const planned = readPending().join(',') || 'none'
   runSupabase(['db', 'push', '--dry-run', '--skip-vault'])
   console.log(`Reviewed migration input for ${config.target}: ${planned}`)

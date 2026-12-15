@@ -64,14 +64,17 @@ test('rejects database URLs without the matching project and verified TLS', () =
 test('requires matching chronological migration history', () => {
   const first = '20261215000001'
   const second = '20261215000002'
-  const header = ' Local          | Remote         | Time (UTC)\n----------------|----------------|----------\n'
-  assert.deepEqual(pendingMigrations(header, []), [])
-  assert.deepEqual(pendingMigrations(header + ` ${first} | ${first} | date\n ${second} | | date`, [first, second]), [second])
-  assert.deepEqual(pendingMigrations(header + ` ${first} | ${first} | date`, [first]), [])
+  const output = (...migrations) => JSON.stringify({ migrations })
+  const applied = { local: first, remote: first }
+  const pending = { local: second, remote: '' }
+  assert.deepEqual(pendingMigrations(output(), []), [])
+  assert.deepEqual(pendingMigrations(output(applied, pending), [first, second]), [second])
+  assert.deepEqual(pendingMigrations(output(applied), [first]), [])
   assert.throws(() => pendingMigrations('Network error', []))
-  assert.throws(() => pendingMigrations(header + ` | ${first} | date`, []))
-  assert.throws(() => pendingMigrations(header + ` ${first} | | date\n ${second} | ${second} | date`, [first, second]))
-  assert.throws(() => pendingMigrations(header, [first]))
+  assert.throws(() => pendingMigrations('{}', []))
+  assert.throws(() => pendingMigrations(output({ local: '', remote: first }), []))
+  assert.throws(() => pendingMigrations(output({ ...applied, remote: '' }, { ...pending, remote: second }), [first, second]))
+  assert.throws(() => pendingMigrations(output(), [first]))
 })
 
 test('protected deployment credentials are rejected before building', () => {
