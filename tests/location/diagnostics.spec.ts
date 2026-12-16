@@ -101,3 +101,90 @@ test('reports permission denial and remains usable without WebGL', async ({ page
   await page.getByRole('button', { name: 'Stop sharing' }).click()
   await expect(page.getByText('Location sharing is off.')).toBeVisible()
 })
+
+test('times out a silent desktop request and preserves the error after foreground recovery', async ({ page }) => {
+  await stubMap(page)
+  await page.clock.install()
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      value: {
+        watchPosition() { return 1 },
+        getCurrentPosition() {},
+        clearWatch() {},
+      },
+    })
+  })
+
+  await page.goto('/diagnostics/location')
+  await page.getByRole('button', { name: 'Enable location' }).click()
+  await expect(page.getByText('Requesting a location reading…')).toBeVisible()
+  await page.clock.runFor(8_100)
+  await expect(page.getByText(/Location timed out/)).toBeVisible()
+  await expect(page.getByText(/Trying a standard-accuracy location request/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry location' })).toBeEnabled()
+
+  await page.evaluate(() => {
+    for (const visibility of ['hidden', 'visible']) {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: visibility })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+  })
+  await expect(page.getByText(/Location timed out/)).toBeVisible()
+  await page.getByRole('button', { name: 'Retry location' }).click()
+  await expect(page.getByRole('button', { name: 'Retrying location…' })).toBeDisabled()
+  await expect(page.getByText(/Location timed out/)).toBeVisible()
+  await page.getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(page.getByText('Location sharing is off.')).toBeVisible()
+})
+
+test('uses the reported accuracy of a desktop fallback reading', async ({ page }) => {
+  await stubMap(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      value: {
+        watchPosition(fix: PositionCallback, fail: PositionErrorCallback, options?: PositionOptions) {
+          const task = setTimeout(() => {
+            if (options?.enableHighAccuracy) {
+              fail({ code: 2, message: '', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 })
+            } else {
+              fix({
+                timestamp: Date.now(),
+                coords: {
+                  latitude: 37.77, longitude: -122.49, accuracy: 74, altitude: null, altitudeAccuracy: null,
+                  heading: null, speed: null, toJSON: () => ({}),
+                },
+                toJSON: () => ({}),
+              })
+            }
+          })
+          return task
+        },
+        clearWatch(task: number) { clearTimeout(task) },
+      },
+    })
+  })
+
+  await page.goto('/diagnostics/location')
+  await page.getByRole('button', { name: 'Enable location' }).click()
+  await expect(page.getByText(/GPS accuracy is low/)).toBeVisible()
+  await expect(page.getByText(/Reported accuracy ±74 m/)).toBeVisible()
+  await expect(page.getByText(/GPS ready/)).toHaveCount(0)
+})
+
+test('runs labeled synthetic samples without device location and keeps the field results separate', async ({ page }) => {
+  await stubMap(page)
+  await page.addInitScript(() => Object.defineProperty(navigator, 'geolocation', { value: undefined }))
+  await page.goto('/diagnostics/location')
+  await expect(page.getByText(/Device location is unavailable here/)).toBeVisible()
+
+  await page.getByRole('button', { name: 'Start synthetic location test' }).click()
+  await expect(page.getByRole('region', { name: 'Synthetic location test' })).toBeVisible()
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+  await page.getByRole('button', { name: 'Weak sample' }).click()
+  await expect(page.getByText(/GPS accuracy is low/)).toBeVisible()
+  await expect(page.getByText(/Reported accuracy ±60 m/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Trial results' })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Exit synthetic test' }).click()
+  await expect(page.getByRole('row', { name: /GPS readings/ }).getByRole('cell')).toHaveText(['0', '0'])
+})

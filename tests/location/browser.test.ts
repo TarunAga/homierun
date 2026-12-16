@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { deferred } from './deferred'
 import type { Availability, Fix } from '../../src/contracts'
-import { createBrowserLocationProvider } from '../../src/location/browser'
+import { createBrowserLocationProvider, firstFixTimeoutMs } from '../../src/location/browser'
 import { maxAccuracyM, trackingHealth } from '../../src/location/status'
 
 class Visibility extends EventTarget {
@@ -19,7 +19,7 @@ function position(timestamp = Date.now(), latitude = 1, accuracy = 5): Geolocati
   return { timestamp, coords, toJSON: () => ({}) }
 }
 
-function location() {
+function location(fallbackToApproximate = false) {
   const visibility = new Visibility()
   const watches: PositionCallback[] = []
   const requests: PositionCallback[] = []
@@ -37,7 +37,7 @@ function location() {
   const onEvent = vi.fn()
   const beforeResume = vi.fn(async () => {})
   const provider = createBrowserLocationProvider({
-    geolocation, permissions: null, visibility, beforeResume, onEvent,
+    geolocation, permissions: null, visibility, beforeResume, onEvent, fallbackToApproximate,
     createFixId: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`,
   })
   const fixes: Fix[] = []
@@ -103,6 +103,36 @@ describe('foreground browser fixes', () => {
     run.provider.stop()
   })
 
+  it('times out when the browser never calls back', async () => {
+    const run = location()
+    run.start()
+    await vi.advanceTimersByTimeAsync(firstFixTimeoutMs - 1)
+    expect(run.state).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(run.state).toHaveBeenCalledExactlyOnceWith('timeout')
+    expect(run.watches).toHaveLength(1)
+    run.provider.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('replaces a silent watch with one standard-accuracy watch when enabled', async () => {
+    const run = location(true)
+    run.start()
+    await vi.advanceTimersByTimeAsync(firstFixTimeoutMs)
+    expect(run.requests).toHaveLength(0)
+    expect(run.state).toHaveBeenCalledExactlyOnceWith('timeout')
+    expect(run.geolocation.clearWatch).toHaveBeenCalledExactlyOnceWith(1)
+    expect(run.geolocation.watchPosition).toHaveBeenLastCalledWith(expect.any(Function), expect.any(Function), {
+      enableHighAccuracy: false, maximumAge: 0, timeout: firstFixTimeoutMs,
+    })
+    run.watches[0]!(position())
+    expect(run.fixes).toHaveLength(0)
+    run.watches[1]!(position(Date.now(), 1, 55))
+    expect(run.fixes).toMatchObject([{ accuracyM: 55 }])
+    run.provider.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('waits for foreground sync and drops callbacks and captures buffered during the pause', async () => {
     const run = location()
     const sync = deferred<void>()
@@ -144,7 +174,8 @@ describe('foreground browser fixes', () => {
     run.fail(1)
     run.requests[1]!(position())
     expect(run.fixes).toHaveLength(0)
-    expect(run.state.mock.calls.flat()).toEqual(['timeout', 'unavailable', 'denied'])
+    // The restarted watch remains silent through its independent first-fix deadline.
+    expect(run.state.mock.calls.flat()).toEqual(['timeout', 'unavailable', 'timeout', 'denied'])
     expect(vi.getTimerCount()).toBe(0)
   })
 
