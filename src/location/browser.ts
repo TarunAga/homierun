@@ -4,10 +4,12 @@ import { fixSchema } from '../contracts'
 export const refreshAgeMs = 6_000
 export const maxFixAgeMs = 10_000
 export const maxFutureFixMs = 2_000
-const options: PositionOptions = { enableHighAccuracy: true, maximumAge: 0, timeout: 8_000 }
+export const firstFixTimeoutMs = 8_000
+const options: PositionOptions = { enableHighAccuracy: true, maximumAge: 0, timeout: firstFixTimeoutMs }
 type Visibility = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>
 export type LocationEvent =
-  | { kind: 'watching' | 'paused' | 'resuming' | 'resume-failed' }
+  | { kind: 'watching', approximate: boolean }
+  | { kind: 'paused' | 'resuming' | 'resume-failed' }
   | { kind: 'rejected', reason: 'duplicate' | 'stale' | 'invalid' }
 
 interface BrowserLocationOptions {
@@ -16,6 +18,7 @@ interface BrowserLocationOptions {
   visibility?: Visibility
   nowMs?: () => number
   createFixId?: () => string
+  fallbackToApproximate?: boolean
   beforeResume?: () => Promise<void>
   onEvent?: (event: LocationEvent) => void
 }
@@ -27,6 +30,7 @@ export function createBrowserLocationProvider({
   visibility = globalThis.document,
   nowMs = Date.now,
   createFixId = () => crypto.randomUUID(),
+  fallbackToApproximate = false,
   beforeResume,
   onEvent,
 }: BrowserLocationOptions = {}): LocationProvider {
@@ -34,6 +38,7 @@ export function createBrowserLocationProvider({
   let availability: Availability | undefined
   let watch: number | undefined
   let timer: ReturnType<typeof setInterval> | undefined
+  let firstFixTimer: ReturnType<typeof setTimeout> | undefined
   let generation = 0
   let after = Number.NEGATIVE_INFINITY
   let lastCapture = Number.NEGATIVE_INFINITY
@@ -50,8 +55,14 @@ export function createBrowserLocationProvider({
     }
   }
 
+  function clearFirstFixTimer() {
+    if (firstFixTimer !== undefined) clearTimeout(firstFixTimer)
+    firstFixTimer = undefined
+  }
+
   function clearWatch() {
     generation += 1
+    clearFirstFixTimer()
     if (watch !== undefined) geolocation?.clearWatch(watch)
     if (timer !== undefined) clearInterval(timer)
     watch = undefined
@@ -93,6 +104,7 @@ export function createBrowserLocationProvider({
       onEvent?.({ kind: 'rejected', reason: 'invalid' })
       return
     }
+    clearFirstFixTimer()
     lastCapture = capturedAt
     backoffMs = 2_000
     setAvailability('available')
@@ -110,7 +122,8 @@ export function createBrowserLocationProvider({
     }
   }
 
-  function refresh(active: number) {
+  function refresh(active: number, approximate: boolean) {
+    if (fallbackToApproximate && !approximate && firstFixTimer !== undefined) return
     const now = nowMs()
     if (refreshPending || now < nextRefresh || now - Math.max(startedAt, lastCapture) <= refreshAgeMs) return
     refreshPending = true
@@ -128,32 +141,54 @@ export function createBrowserLocationProvider({
         finish()
         // A fresh watch callback may have arrived while this request was pending.
         if (error.code === 1 || nowMs() - lastCapture > refreshAgeMs) onError(error, active)
-      }, options)
+      }, { ...options, enableHighAccuracy: !approximate })
     } catch {
       finish()
       setAvailability('unavailable')
     }
   }
 
-  function begin() {
+  function begin(approximate = false) {
     if (!geolocation || !callbacks || watch !== undefined) return
     const active = ++generation
     startedAt = nowMs()
     nextRefresh = startedAt
     backoffMs = 2_000
     availability = undefined
-    onEvent?.({ kind: 'watching' })
+    onEvent?.({ kind: 'watching', approximate })
     if (active !== generation) return
+
+    function tryApproximate() {
+      if (!fallbackToApproximate || approximate) return
+      queueMicrotask(() => {
+        if (active !== generation || availability === 'available') return
+        clearWatch()
+        begin(true)
+      })
+    }
+
+    // Browser acquisition timeouts may exclude permission prompts or never be delivered.
+    firstFixTimer = setTimeout(() => {
+      clearFirstFixTimer()
+      setAvailability('timeout')
+      if (active === generation) tryApproximate()
+    }, firstFixTimeoutMs)
     try {
-      const id = geolocation.watchPosition(position => accept(position, active),
-        error => onError(error, active), options)
+      const id = geolocation.watchPosition(position => accept(position, active), error => {
+        if (active !== generation) return
+        const atStartup = firstFixTimer !== undefined
+        clearFirstFixTimer()
+        onError(error, active)
+        if (atStartup && active === generation) tryApproximate()
+      }, { ...options, enableHighAccuracy: !approximate })
       if (active !== generation) {
         geolocation.clearWatch(id)
         return
       }
       watch = id
-      timer = setInterval(() => refresh(active), 1_000)
+      timer = setInterval(() => refresh(active, approximate), 1_000)
     } catch {
+      clearFirstFixTimer()
       setAvailability('unavailable')
     }
   }

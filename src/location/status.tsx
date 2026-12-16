@@ -31,12 +31,12 @@ export function trackingHealth({
 const trackingLabels: Record<TrackingHealth, string> = {
   off: 'Location sharing is off.',
   paused: 'GPS paused. Keep this tab open and your phone unlocked.',
-  locating: 'Waiting for a GPS reading.',
+  locating: 'Requesting a location reading…',
   ready: 'GPS ready.',
   weak: 'GPS accuracy is low. Move to an open area.',
   stale: 'The last GPS reading is out of date. Waiting for a new reading.',
   denied: 'Location permission was denied. Allow it in your browser settings, then try again.',
-  timeout: 'GPS timed out. Move to an open area and wait for a new reading.',
+  timeout: 'Location timed out. Check for a permission prompt or retry.',
   unavailable: 'GPS is unavailable. Check your device’s location settings.',
 }
 
@@ -63,7 +63,7 @@ export function LocationPermission({ permission, onEnable, purpose = 'game' }: {
     <p>Keep your phone unlocked and this tab open. MapTiler supplies the background map. Use Stop sharing to turn off GPS.</p>
     {permission === 'denied' && <p>Allow location in your browser settings before trying again.</p>}
     {permission === 'unsupported'
-      ? <p>GPS is unavailable here. Open HomieRun over HTTPS in a browser that supports location.</p>
+      ? <p>Device location is unavailable here. Open this page in Edge or Chrome over HTTPS or localhost.</p>
       : <button type="button" onClick={onEnable}>{permission === 'denied' ? 'Retry location' : 'Enable location'}</button>}
   </div>
 }
