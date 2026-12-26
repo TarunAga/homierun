@@ -24,6 +24,8 @@ export interface LobbyState {
   busy: string | null
   cooldownUntil: number
   invite: Invite | null
+  /** The player stopped sharing, here or in another tab. No reading leaves the phone until a tap shares again. */
+  stopped: boolean
   /** Sharing stopped on this phone but the server has not confirmed it. */
   stopUnsent: boolean
   /** Readying again needs a reading captured after this time, because Not ready ends the use of earlier ones. */
@@ -36,15 +38,19 @@ interface Options {
   watchLobby: WatchLobby
   invites: InviteStore
   navigate: Navigate
-  /** Keeps a Stop sharing choice for the match screen, or clears it on new consent. */
+  /** Keeps a Stop sharing choice for other tabs and the match screen, or clears it on new consent. */
   rememberStop?: (stopped: boolean) => void
+  /** Reads that choice back. */
+  isStopped?: () => boolean
+  /** Reports changes that other tabs make to it. */
+  storageEvents?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | undefined
   nowMs?: () => number
   makeInvite?: () => Invite
 }
 
 export function createLobbyController({
-  lobbyId, transport, watchLobby, invites, navigate, rememberStop = () => {}, nowMs = Date.now,
-  makeInvite = createInvite,
+  lobbyId, transport, watchLobby, invites, navigate, rememberStop = () => {}, isStopped = () => false,
+  storageEvents = globalThis.window, nowMs = Date.now, makeInvite = createInvite,
 }: Options) {
   const runner = createCommandRunner(transport)
   const listeners = new Set<() => void>()
@@ -57,9 +63,11 @@ export function createLobbyController({
   let syncNotice = ''
   let readying: AbortController | undefined
   let stopping: AbortController | undefined
+  // What the shared record held when this tab last looked. A difference means another tab changed it.
+  let saved = isStopped()
   let state: LobbyState = {
     snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
-    busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false, readyAfter: 0,
+    busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopped: saved, stopUnsent: false, readyAfter: 0,
   }
 
   function set(change: Partial<LobbyState>) {
@@ -72,9 +80,14 @@ export function createLobbyController({
     if (state.invite) set({ invite: null })
   }
 
+  function remember(stopped: boolean) {
+    rememberStop(stopped)
+    saved = isStopped()
+  }
+
   function end(ended: NonNullable<LobbyState['ended']>) {
     dropInvite()
-    rememberStop(false)
+    remember(false)
     watch?.stop()
     set({ ended, notice: '', busy: null })
   }
@@ -158,14 +171,36 @@ export function createLobbyController({
     }
   }
 
-  /** Sharing again is new consent, so a later Stop must be a new request. */
-  function sharingAgain() {
+  /** The player shares again, so a later Stop must be a new request. */
+  function cancelStop() {
     // A retry landing after this point would withdraw a player who has consented again.
     stopping?.abort()
     stopping = undefined
     runner.forget('stop_tracking_v1')
-    rememberStop(false)
-    if (state.stopUnsent) set({ stopUnsent: false })
+    if (state.stopped || state.stopUnsent) set({ stopped: false, stopUnsent: false })
+  }
+
+  /** Call only from a tap. A reading that arrives by itself is not consent. */
+  function sharingAgain() {
+    cancelStop()
+    remember(false)
+  }
+
+  /** Ends every use of this phone's readings. */
+  function withdraw() {
+    readying?.abort()
+    runner.forget('set_ready_v1')
+    watch?.discardFixes()
+    set({ stopped: true })
+  }
+
+  /** Follows a choice made in another tab, which also tells the server. Sharing there never starts GPS here. */
+  function followChoice() {
+    const next = isStopped()
+    if (next === saved || state.ended) return
+    saved = next
+    if (!next) cancelStop()
+    else if (!state.stopped) withdraw()
   }
 
   /** A removal or transfer revokes the invite, so a held rotation must not bring it back. */
@@ -184,16 +219,25 @@ export function createLobbyController({
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    connect,
+    connect() {
+      storageEvents?.addEventListener('storage', followChoice)
+      followChoice()
+      connect()
+    },
     disconnect() {
+      storageEvents?.removeEventListener('storage', followChoice)
       watch?.stop()
       watch = undefined
     },
+    /** New consent. Call from a tap that turns location on. */
+    shareAgain: sharingAgain,
     offerFix(fix: Fix) {
+      // A tab in the background can miss the storage event.
+      followChoice()
+      if (state.stopped) return
       // Preflight fixes leave the phone only while this player is ready.
       const { snapshot } = state
       if (snapshot?.roster.some(member => member.seatId === snapshot.selfSeatId && member.ready)) {
-        sharingAgain()
         watch?.offerFix(fix)
       }
     },
@@ -219,10 +263,8 @@ export function createLobbyController({
     }),
     /** Never blocked by another command or a cooldown. */
     async stopSharing() {
-      rememberStop(true)
-      readying?.abort()
-      runner.forget('set_ready_v1')
-      watch?.discardFixes()
+      remember(true)
+      withdraw()
       set({ stopUnsent: false, notice: '' })
       const attempt = stopping ??= new AbortController()
       const outcome = await runner.run('', 'stop_tracking_v1', () => ({ lobbyId }), attempt.signal)

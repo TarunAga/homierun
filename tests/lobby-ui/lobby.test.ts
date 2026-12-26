@@ -21,7 +21,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSeatId: leader }))) {
+async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSeatId: leader })), tab?: Tab) {
   const data = new Map<string, string>()
   const invites = createInviteStore(() => ({
     getItem: key => data.get(key) ?? null,
@@ -30,14 +30,38 @@ async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSe
   }))
   invites.save(server.lobby.lobbyId, invite)
   const navigate = vi.fn()
-  const rememberStop = vi.fn<(stopped: boolean) => void>()
+  const rememberStop = vi.fn<(stopped: boolean) => void>(tab?.rememberStop)
   const controller = createLobbyController({
     lobbyId: server.lobby.lobbyId, transport: server.transport, invites, navigate, rememberStop,
+    ...(tab ? { isStopped: tab.isStopped, storageEvents: tab.events } : {}),
     watchLobby: createMonitor(server.transport, Date.now),
   })
   controller.connect()
   await vi.advanceTimersByTimeAsync(0)
   return { server, controller, invites, navigate, rememberStop, state: () => controller.getState(), data }
+}
+
+type Tab = ReturnType<ReturnType<typeof stopRecord>['tab']>
+/** The shared Stop record of one device. Every other tab hears about a change, as in a browser. */
+function stopRecord() {
+  const tabs: EventTarget[] = []
+  const record = {
+    stopped: false,
+    tab(hears = true) {
+      const events = new EventTarget()
+      if (hears) tabs.push(events)
+      return {
+        events,
+        isStopped: () => record.stopped,
+        rememberStop(stopped: boolean) {
+          if (record.stopped === stopped) return
+          record.stopped = stopped
+          tabs.forEach(other => { if (other !== events) other.dispatchEvent(new Event('storage')) })
+        },
+      }
+    },
+  }
+  return record
 }
 
 describe('start conditions', () => {
@@ -262,13 +286,24 @@ describe('stopping and readying again', () => {
     expect(later!.requestId).not.toBe(lost!.requestId)
   })
 
-  it('sends a new stop after fixes flowed again without a new ready', async () => {
+  it('sends a new stop after location was enabled again without a new ready', async () => {
     const at = now()
-    const { server, controller, state } = await member()
+    const { server, controller, state, rememberStop } = await member()
     server.fail('stop_tracking_v1', 'NETWORK')
     await controller.stopSharing()
     await vi.advanceTimersByTimeAsync(3000)
+    // A reading is not consent. It neither leaves the phone nor lifts the stop.
     controller.offerFix(at(1))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(state().stopUnsent).toBe(true)
+    expect(rememberStop.mock.calls).toEqual([[true]])
+    expect(server.sent('sync_v1').some(input => input.fix)).toBe(false)
+
+    controller.shareAgain()
+    expect(rememberStop.mock.calls).toEqual([[true], [false]])
+    controller.offerFix(at(1))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(server.sent('sync_v1').some(input => input.fix)).toBe(true)
     expect(state().stopUnsent).toBe(false)
     await controller.stopSharing()
     const [lost, later] = server.sent('stop_tracking_v1')
@@ -341,6 +376,73 @@ describe('stopping and readying again', () => {
     const [first, second] = server.sent('set_ready_v1')
     expect(second!.requestId).not.toBe(first!.requestId)
     expect(second!.fix).toMatchObject({ fixId: fresh.fixId })
+  })
+})
+
+describe('two lobby tabs of one player', () => {
+  async function tabs(secondHears = true) {
+    vi.setSystemTime(new Date(fix.capturedAt))
+    const record = stopRecord()
+    const server = createFakeServer(waitingLobby())
+    const first = await setup(server, record.tab(secondHears))
+    const second = await setup(server, record.tab())
+    const at = (offset = 1) => ({ ...fix, fixId: crypto.randomUUID(), capturedAt: new Date(Date.now() + offset).toISOString() })
+    return { record, server, first, second, at }
+  }
+  const sentFixes = (server: FakeServer) => server.sent('sync_v1').filter(input => input.fix).length
+
+  it('stops every tab, and readings in the other tab do not undo it', async () => {
+    const { record, server, first, second, at } = await tabs()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await second.controller.stopSharing()
+    expect(first.state().stopped).toBe(true)
+    expect(second.state().stopped).toBe(true)
+    const before = sentFixes(server)
+    for (let i = 0; i < 3; i++) {
+      first.controller.offerFix(at())
+      await vi.advanceTimersByTimeAsync(3000)
+    }
+    expect(record.stopped).toBe(true)
+    expect(second.state().stopUnsent).toBe(true)
+    expect(sentFixes(server)).toBe(before)
+  })
+
+  it('notices a stop at the next reading when the storage event was missed', async () => {
+    const { record, server, first, second, at } = await tabs(false)
+    await second.controller.stopSharing()
+    expect(first.state().stopped).toBe(false)
+    first.controller.offerFix(at())
+    expect(first.state().stopped).toBe(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(sentFixes(server)).toBe(0)
+    expect(record.stopped).toBe(true)
+  })
+
+  it('withdraws a ready still in flight when another tab stops', async () => {
+    const { server, first, second, at } = await tabs()
+    const release = server.hold('set_ready_v1')
+    const readying = first.controller.ready(at())
+    await second.controller.stopSharing()
+    release()
+    expect(await readying).toBe(false)
+  })
+
+  it('a stop still in flight cannot un-ready a player who readied again in the other tab', async () => {
+    const { record, server, first, second, at } = await tabs()
+    const call = vi.spyOn(server.transport, 'call')
+    const release = server.hold('stop_tracking_v1')
+    const stopping = second.controller.stopSharing()
+    expect(await first.controller.ready(at())).toBe(true)
+    expect(record.stopped).toBe(false)
+    const signal = call.mock.calls.find(([name]) => name === 'stop_tracking_v1')?.[2]
+    expect(signal?.aborted).toBe(true)
+    release()
+    expect(await stopping).toBe(false)
+    expect(second.state()).toMatchObject({ stopped: false, stopUnsent: false })
+    // The next stop there is a new choice, so it is a new request.
+    await second.controller.stopSharing()
+    const [old, next] = server.sent('stop_tracking_v1')
+    expect(next!.requestId).not.toBe(old!.requestId)
   })
 })
 

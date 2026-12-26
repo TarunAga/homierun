@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
+import { snapshots } from '../fixtures/snapshots'
 import { createFakeServer, waitingLobby } from '../lobby-ui/fakeServer'
 
 const lobby = waitingLobby()
@@ -15,8 +16,7 @@ const policy = /Content-Security-Policy: (.+)/.exec(
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
 
 /** Answers for the hosted project and the human check. Anything else outside the app is recorded and blocked. */
-async function hosted(page: Page, { signedIn = false, blocked = false } = {}) {
-  const server = createFakeServer(lobby)
+async function hosted(page: Page, { signedIn = false, blocked = false, server = createFakeServer(lobby) } = {}) {
   const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[], refused: [] as string[] }
   page.on('console', message => { if (/Content Security Policy/i.test(message.text())) seen.refused.push(message.text()) })
   await page.route('**/*', async route => {
@@ -41,7 +41,8 @@ async function hosted(page: Page, { signedIn = false, blocked = false } = {}) {
       }
       const name = /^\/rest\/v1\/rpc\/(\w+)$/.exec(url.pathname)?.[1]
       if (name) {
-        return route.fulfill({ json: await server.transport.call(name as 'sync_v1', request.postDataJSON()), headers: cors })
+        const reply = await server.transport.call(name as 'sync_v1', request.postDataJSON()).catch(() => null)
+        return reply ? route.fulfill({ json: reply, headers: cors }) : route.abort()
       }
     }
     if (url.hostname === 'challenges.cloudflare.com') {
@@ -65,6 +66,27 @@ async function hosted(page: Page, { signedIn = false, blocked = false } = {}) {
     await page.addInitScript(value => localStorage.setItem('sb-project-auth-token', value), JSON.stringify(session))
   }
   return { server, seen }
+}
+
+/** Counts GPS watches from outside the app. */
+async function countWatches(page: Page) {
+  await page.addInitScript(() => {
+    const counts = { live: 0, started: 0 }
+    Object.assign(window, { gpsCounts: counts })
+    const { geolocation } = navigator
+    const watch = geolocation.watchPosition.bind(geolocation)
+    const clear = geolocation.clearWatch.bind(geolocation)
+    const open = new Set<number>()
+    geolocation.watchPosition = (...args) => {
+      const id = watch(...args)
+      open.add(id)
+      counts.started++
+      counts.live = open.size
+      return id
+    }
+    geolocation.clearWatch = id => { clear(id); open.delete(id); counts.live = open.size }
+  })
+  return () => page.evaluate(() => (window as unknown as { gpsCounts: { live: number, started: number } }).gpsCounts)
 }
 
 async function join(page: Page) {
@@ -188,4 +210,42 @@ test('an old browser and an interrupted download get plain explanations', async 
   await other.goto('/join#' + token)
   await expect(other.getByRole('heading', { name: 'HomieRun didn’t load' })).toBeVisible()
   expect(other.url()).toMatch(/\/join$/)
+})
+
+test('Stop sharing in one lobby tab stops the others, and GPS waits for a tap even after the start', async ({ context }) => {
+  await context.grantPermissions(['geolocation'])
+  const place = (east: number) => context.setGeolocation({ latitude: 0, longitude: east / 1e6, accuracy: 5 })
+  await place(0)
+  const server = createFakeServer(lobby)
+  const pages = [await context.newPage(), await context.newPage()] as const
+  const counts = [] as Awaited<ReturnType<typeof countWatches>>[]
+  for (const page of pages) {
+    counts.push(await countWatches(page))
+    await hosted(page, { signedIn: true, server })
+    await page.goto('/lobby/' + lobby.lobbyId)
+    await page.getByRole('button', { name: 'Enable location' }).click()
+    await expect(page.getByText('GPS ready.')).toBeVisible()
+  }
+  const [first, second] = pages
+  // The stop reaches the other tab, but not the server.
+  server.fail('stop_tracking_v1', ...Array<'NETWORK'>(20).fill('NETWORK'))
+  await second.getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(first.getByRole('button', { name: 'Enable location' })).toBeVisible()
+  for (let i = 1; i <= 5; i++) {
+    await place(i)
+    await first.waitForTimeout(700)
+  }
+  const key = 'homierun:stopped:' + lobby.lobbyId
+  expect(await first.evaluate(name => localStorage.getItem(name), key)).not.toBeNull()
+  for (const count of counts) expect(await count()).toEqual({ live: 0, started: 1 })
+
+  server.lobby = { ...snapshots.dispersal, revision: server.lobby.revision + 1 } as never
+  for (const page of pages) {
+    await expect(page).toHaveURL('/match/' + lobby.lobbyId)
+    await expect(page.getByRole('button', { name: 'Share location again' })).toBeVisible()
+  }
+  for (const count of counts) expect(await count()).toEqual({ live: 0, started: 1 })
+  await first.getByRole('button', { name: 'Share location again' }).click()
+  await expect.poll(counts[0]!).toEqual({ live: 1, started: 2 })
+  expect(await counts[1]!()).toEqual({ live: 0, started: 1 })
 })

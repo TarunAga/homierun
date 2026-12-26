@@ -40,7 +40,7 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
 
   const envelope = () => ({ ok: true, serverNow: new Date().toISOString(), deadline: null, tracking: null })
   const snapshot = (): RpcResponse => responseSchema.parse({
-    ...envelope(), revision: server.lobby.revision, snapshot: server.lobby,
+    ...envelope(), deadline: server.lobby.deadline, revision: server.lobby.revision, snapshot: server.lobby,
   })
   const receipt = (extra = {}) => responseSchema.parse({ ...envelope(), revision: null, snapshot: null, ...extra })
 

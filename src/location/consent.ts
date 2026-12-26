@@ -11,3 +11,7 @@ export function rememberStop(lobbyId: string, stopped: boolean) {
     else window.localStorage.removeItem(stopPrefix + lobbyId)
   } catch { /* storage is blocked */ }
 }
+
+export function isStopRemembered(lobbyId: string) {
+  try { return window.localStorage.getItem(stopPrefix + lobbyId) !== null } catch { return false }
+}
