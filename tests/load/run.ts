@@ -161,6 +161,7 @@ export async function main(args: readonly string[]): Promise<number> {
     report.problems = [...problems].map(([name, count]) => count > 1 ? `${name} (${count} times)` : name)
   }
   loseClaim = problem
+  const optional = <T>(what: string, ask: () => Promise<T>) => attempt(what, ask, problem)
   let violations = 0
   /** The game broke one of its own rules, as opposed to trouble with the run. Either one fails the run. */
   const violation = (text: string) => {
@@ -268,8 +269,6 @@ export async function main(args: readonly string[]): Promise<number> {
   save()
   console.log(`\n${describe(report)}\nResults: tests/load/results/${name}.json`)
   return code
-
-  const optional = <T>(what: string, ask: () => Promise<T>) => attempt(what, ask, problem)
 
   async function tidy(db: Database) {
     try {
