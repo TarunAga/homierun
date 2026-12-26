@@ -66,7 +66,7 @@ Set `LIVE_SCREENSHOTS` to a folder to keep pictures of each screen.
 
 ## Load test
 
-The load test plays many games at once with simulated phones that run the app's own sync code. It accepts only this checkout's local stack, or a staging project that you name in the shell ([how](handoffs/W13.md#run-against-staging-later)). It always refuses production. It raises the local match limit while it runs, then restores it and removes its guests.
+The load test plays many games at once with simulated phones that run the app's own sync code. It accepts only this checkout's local stack, or a staging project that you name in the shell ([how](handoffs/W13.md#run-against-staging-later)). It always refuses production. Staging stays closed until [production.json](tests/load/production.json) names the production project, which does not exist yet. One database accepts one load run at a time. The test raises the local match limit while it runs, then restores it and removes its guests.
 
 ```sh
 npm run test:load -- smoke   # 12 phones, about 2 minutes
@@ -74,7 +74,14 @@ npm run test:load -- trial   # 100 phones, about 3 minutes, 2.5 GB of free memor
 npm run test:load -- full    # T12: 1 and then 5 full lobbies, about 45 minutes on a quiet computer
 ```
 
-Results go to `tests/load/results/`, as JSON and as a short summary. The command succeeds only if every [budget](plan.md#capacity-and-observability) is met. `smoke` and `trial` prove that the test works and never count as T12.
+Results go to `tests/load/results/`, as JSON and as a short summary. `smoke` and `trial` prove that the test works and never count as T12. The table marks which limits come from the [plan](plan.md#capacity-and-observability) and which are the runner's own.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every limit was met. For `full` this covers the load part of T12 only. Browser, map, signup and hosted costs need other checks |
+| 1 | A limit was missed, or the run had a problem |
+| 2 | The target was refused before any game started |
+| 3 | Something was not measured, or a `full` run is no evidence because the computer was busy or the checkout had changes |
 
 ## Local database
 
