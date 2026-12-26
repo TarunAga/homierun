@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../src/app/style.css'
-import type { Snapshot, Transport } from '../../../src/contracts'
+import { responseSchema, type Snapshot, type Transport } from '../../../src/contracts'
 import { createBrowserLocationProvider } from '../../../src/location/browser'
 import { createBrowserWakeLock } from '../../../src/location/wakeLock'
 import { mountMap } from '../../../src/map/browser'
@@ -9,6 +9,7 @@ import { MatchScreen } from '../../../src/match'
 import { createMonitor } from '../../../src/transport/monitor'
 import { snapshots } from '../../fixtures/snapshots'
 import { fixtureTransport } from '../../fixtures/transport'
+import { commandReply } from '../replies'
 
 const params = new URLSearchParams(location.search)
 type Name = keyof typeof snapshots
@@ -45,8 +46,7 @@ const transport: Transport = {
     if (errorCode) return { ok: false, code: errorCode }
     if (name === 'stop_tracking_v1') {
       counts.stops++
-      return { ok: true, serverNow: new Date(nowMs()).toISOString(), deadline: null, revision: null,
-        tracking: null, snapshot: null }
+      return responseSchema.parse(commandReply(current, new Date(nowMs()).toISOString(), 'off'))
     }
     if (name === 'sync_v1') counts.syncs++
     return fixtures.call(name, request, signal)

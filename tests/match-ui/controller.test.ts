@@ -4,14 +4,13 @@ import { createMatchController, type MatchStorage } from '../../src/match/contro
 import type { CueOutput } from '../../src/match/cues'
 import type { WatchOptions } from '../../src/transport'
 import { snapshots } from '../fixtures/snapshots'
+import { commandReply } from './replies'
 
 const { lobbyId } = snapshots.sealed
 const start = Date.parse('2026-12-15T10:00:00.000Z')
 
-const reply = (snapshot: Snapshot, tracking: 'good' | null = 'good'): RpcResponse => ({
-  ok: true, serverNow: new Date().toISOString(), revision: snapshot.revision, deadline: snapshot.deadline,
-  tracking, snapshot,
-})
+const reply = (snapshot: Snapshot, tracking: 'good' | null = 'good') =>
+  commandReply(snapshot, new Date().toISOString(), tracking)
 
 // Metres north of the synthetic zone centre, as degrees of latitude.
 const north = (meters: number) => meters / 111_195
@@ -36,8 +35,7 @@ function setup({ storage, permission = 'granted' }: {
   const call = vi.fn(async (name: string, request?: unknown): Promise<RpcResponse> => {
     void name
     void request
-    return { ok: true, serverNow: new Date().toISOString(), revision: null, deadline: null,
-      tracking: null, snapshot: null }
+    return reply(snapshots.sealed)
   })
   const controller = createMatchController({
     lobbyId,
