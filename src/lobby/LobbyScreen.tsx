@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { GamePorts } from '../contracts'
+import { rememberStop } from '../location/consent'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import type { Navigate } from './entry'
 import { InvitePanel } from './InvitePanel'
@@ -34,6 +35,7 @@ function Lobby({ ports, lobbyId, navigate, watchLobby, origin = window.location.
   const controller = useMemo(() => createLobbyController({
     lobbyId, transport: ports.transport, watchLobby, invites: createInviteStore(),
     navigate: (path, options) => go.navigate(path, options),
+    rememberStop: stopped => rememberStop(lobbyId, stopped),
   }), [lobbyId, ports.transport, watchLobby, go])
   useEffect(() => {
     controller.connect()

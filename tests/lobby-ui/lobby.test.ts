@@ -30,13 +30,14 @@ async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSe
   }))
   invites.save(server.lobby.lobbyId, invite)
   const navigate = vi.fn()
+  const rememberStop = vi.fn<(stopped: boolean) => void>()
   const controller = createLobbyController({
-    lobbyId: server.lobby.lobbyId, transport: server.transport, invites, navigate,
+    lobbyId: server.lobby.lobbyId, transport: server.transport, invites, navigate, rememberStop,
     watchLobby: createMonitor(server.transport, Date.now),
   })
   controller.connect()
   await vi.advanceTimersByTimeAsync(0)
-  return { server, controller, invites, navigate, state: () => controller.getState(), data }
+  return { server, controller, invites, navigate, rememberStop, state: () => controller.getState(), data }
 }
 
 describe('start conditions', () => {
@@ -201,6 +202,20 @@ describe('stopping and readying again', () => {
   const member = () => setup(createFakeServer(waitingLobby()))
   const selfReady = (state: () => ReturnType<typeof createLobbyController>['getState'] extends () => infer S ? S : never) =>
     state().snapshot?.roster.find(m => m.seatId === self)?.ready
+
+  it('keeps a stop for the match screen until the player shares again', async () => {
+    const { server, controller, rememberStop } = await setup()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await controller.stopSharing()
+    // The leader may start the match before the server hears about this stop.
+    await controller.start()
+    expect(rememberStop.mock.calls).toEqual([[true]])
+
+    const other = await setup()
+    await other.controller.stopSharing()
+    await other.controller.ready({ ...fix, fixId: crypto.randomUUID(), capturedAt: new Date().toISOString() })
+    expect(other.rememberStop.mock.calls).toEqual([[true], [false]])
+  })
 
   it('sends a new stop after the player readied again', async () => {
     const at = now()

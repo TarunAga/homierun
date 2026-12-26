@@ -36,12 +36,15 @@ interface Options {
   watchLobby: WatchLobby
   invites: InviteStore
   navigate: Navigate
+  /** Keeps a Stop sharing choice for the match screen, or clears it on new consent. */
+  rememberStop?: (stopped: boolean) => void
   nowMs?: () => number
   makeInvite?: () => Invite
 }
 
 export function createLobbyController({
-  lobbyId, transport, watchLobby, invites, navigate, nowMs = Date.now, makeInvite = createInvite,
+  lobbyId, transport, watchLobby, invites, navigate, rememberStop = () => {}, nowMs = Date.now,
+  makeInvite = createInvite,
 }: Options) {
   const runner = createCommandRunner(transport)
   const listeners = new Set<() => void>()
@@ -71,6 +74,7 @@ export function createLobbyController({
 
   function end(ended: NonNullable<LobbyState['ended']>) {
     dropInvite()
+    rememberStop(false)
     watch?.stop()
     set({ ended, notice: '', busy: null })
   }
@@ -160,6 +164,7 @@ export function createLobbyController({
     stopping?.abort()
     stopping = undefined
     runner.forget('stop_tracking_v1')
+    rememberStop(false)
     if (state.stopUnsent) set({ stopUnsent: false })
   }
 
@@ -214,6 +219,7 @@ export function createLobbyController({
     }),
     /** Never blocked by another command or a cooldown. */
     async stopSharing() {
+      rememberStop(true)
       readying?.abort()
       runner.forget('set_ready_v1')
       watch?.discardFixes()

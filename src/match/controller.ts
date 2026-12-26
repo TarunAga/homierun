@@ -1,5 +1,6 @@
 import type { Availability, Fix, GamePorts, RpcResponse, Snapshot } from '../contracts'
 import { TransportError, type WatchOptions } from '../transport'
+import { stopPrefix } from '../location/consent'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { createCues, type CueKind, type CueOutput } from './cues'
@@ -71,7 +72,6 @@ interface StopCommand {
 const withdrawals = new Map<string, AbortController>()
 
 // Each entry holds only a time, so that old ones can be removed.
-const stopPrefix = 'homierun:stopped:'
 const revealPrefix = 'homierun:reveal-seen:'
 // Longer than any match can last, including two hours in the lobby.
 const entryLifetimeMs = 24 * 3600 * 1000
