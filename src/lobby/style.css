@@ -1,0 +1,70 @@
+/* Everything is scoped to .lobby-ui so shared styles stay untouched. */
+.lobby-ui { max-width: 640px; padding: 16px 0 32px; display: flex; flex-direction: column; gap: 14px }
+.lobby-ui p { max-width: none; overflow-wrap: anywhere }
+.lobby-ui h1 { font-size: clamp(2rem, 8vw, 2.8rem); letter-spacing: -.04em; margin: 0 }
+.lobby-ui h2 { font-size: 1.25rem; margin: 0 }
+.lobby-ui .lobby-brand { font-weight: 800; font-style: italic; color: var(--lime) }
+.lobby-ui section, .lobby-ui form, .lobby-ui fieldset, .lobby-ui .lobby-stack, .lobby-ui .lobby-preview,
+.lobby-ui .lobby-field { display: flex; flex-direction: column; gap: 10px; min-width: 0 }
+.lobby-ui section { border-top: 1px solid var(--line); padding-top: 18px }
+.lobby-ui fieldset { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 0 }
+.lobby-ui legend { font-weight: 700; padding: 0 6px }
+.lobby-ui button { flex: none; min-height: 48px; padding: 10px 18px }
+.lobby-ui button:disabled { cursor: not-allowed; border-style: dashed; color: var(--muted); background: transparent }
+.lobby-ui :focus-visible { outline: 3px solid var(--lime); outline-offset: 3px }
+.lobby-ui button.lobby-primary:not(:disabled) { background: var(--lime); color: #102922; border-color: transparent }
+.lobby-ui button.lobby-primary:focus-visible { outline-color: #fff }
+.lobby-ui button.lobby-danger { border: 2px solid #ffb4a8; color: #ffd9d2 }
+.lobby-ui label { font-weight: 600; font-size: .95rem }
+.lobby-ui input, .lobby-ui textarea {
+  width: 100%; min-width: 0; min-height: 48px; padding: 10px 12px; font: inherit; color: inherit;
+  background: #0b201c; border: 1px solid #55746a; border-radius: 10px;
+}
+.lobby-ui input[type=range] { padding: 0; background: transparent; border: 0; accent-color: var(--lime) }
+.lobby-ui .lobby-field { gap: 4px }
+.lobby-ui small { color: var(--muted) }
+.lobby-ui [aria-invalid=true] { border: 2px solid #ffb4a8 }
+.lobby-ui .lobby-error { color: #ffd9d2; font-weight: 600 }
+.lobby-ui .lobby-error::before { content: '⚠ ' }
+.lobby-ui .lobby-alert:empty { margin-top: -14px }
+.lobby-ui .lobby-alert:not(:empty) { border: 2px solid #ffb4a8; border-radius: 12px; padding: 12px }
+.lobby-ui .lobby-alert p { color: #ffd9d2 }
+.lobby-ui .lobby-note { border-left: 4px solid var(--lime); padding-left: 10px; color: inherit }
+.lobby-ui .lobby-connection:empty { margin-top: -14px }
+.lobby-ui .lobby-connection p { border: 2px dashed #ffd479; border-radius: 12px; padding: 12px; color: #ffe3a6 }
+.lobby-ui .lobby-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: end }
+.lobby-ui .lobby-row { display: flex; flex-wrap: wrap; gap: 8px }
+.lobby-ui .lobby-rounds { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px }
+.lobby-ui .lobby-rounds li { display: grid; gap: 8px }
+.lobby-ui .lobby-round { display: flex; gap: 8px; align-items: flex-end }
+.lobby-ui .lobby-round .lobby-field { flex: 1 }
+.lobby-ui table { width: 100%; border-collapse: collapse; font-size: .9rem }
+.lobby-ui th, .lobby-ui td { text-align: left; padding: 4px; border-bottom: 1px solid var(--line) }
+.lobby-ui td:last-child { white-space: nowrap }
+.lobby-ui table button { min-width: 48px; padding: 0 }
+.lobby-ui button[aria-pressed=true] { background: var(--lime); color: #102922 }
+.lobby-ui .lobby-total strong { display: block; font-size: 1.6rem; color: #f6fff8 }
+.lobby-ui svg { width: 100%; max-width: 420px; align-self: center; aspect-ratio: 1; background: #0b201c; border-radius: 14px; fill: #fff }
+.lobby-ui svg.lobby-draw { touch-action: manipulation; cursor: crosshair; border: 1px solid #55746a }
+.lobby-ui .lobby-shape-current { fill: #a5fc6724; stroke: var(--lime); stroke-width: 3; vector-effect: non-scaling-stroke }
+.lobby-ui .lobby-shape-next { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 6 6; vector-effect: non-scaling-stroke }
+.lobby-ui .lobby-corner { fill: var(--lime) }
+/* A plan view has no player position, so the GPS distance line would mislead. */
+.lobby-ui .lobby-map--plan .homierun-map__summary > p:nth-of-type(3) { display: none }
+.lobby-ui .lobby-map .homierun-map__summary button { margin-top: 8px }
+.lobby-ui .lobby-qr { width: min(100%, 280px); align-self: center; border-radius: 14px; background: #fff }
+.lobby-ui .lobby-code, .lobby-ui .lobby-code-input { font: 700 1.9rem ui-monospace, monospace; letter-spacing: .14em; text-transform: uppercase }
+.lobby-ui .lobby-code { text-align: center; color: #f6fff8 }
+.lobby-ui .lobby-state { font-size: 1.2rem; font-weight: 700; color: #f6fff8 }
+.lobby-ui .lobby-roster { list-style: none; margin: 0; padding: 0 }
+.lobby-ui .lobby-roster li { padding: 12px 0; border-bottom: 1px solid var(--line); display: grid; gap: 8px }
+.lobby-ui .lobby-member { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px }
+.lobby-ui .lobby-name { font-weight: 700; min-width: 0; overflow-wrap: anywhere }
+.lobby-ui .lobby-tags { display: flex; flex-wrap: wrap; gap: 6px; font-size: .8rem }
+.lobby-ui .lobby-tags span { border: 1px solid #55746a; border-radius: 99px; padding: 1px 10px; white-space: nowrap }
+.lobby-ui .lobby-tags [data-ready=true] { border-color: var(--lime); color: var(--lime) }
+.lobby-ui .lobby-confirm { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; overflow-wrap: anywhere }
+.lobby-ui .lobby-confirm span { width: 100% }
+.lobby-ui .lobby-reasons { margin: 0; padding-left: 20px; overflow-wrap: anywhere }
+.lobby-ui .lobby-stop { position: sticky; bottom: 0; padding: 10px 0; background: #102922; display: flex; flex-direction: column; gap: 6px }
+.lobby-ui .lobby-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
