@@ -249,3 +249,24 @@ test('Stop sharing in one lobby tab stops the others, and GPS waits for a tap ev
   await expect.poll(counts[0]!).toEqual({ live: 1, started: 2 })
   expect(await counts[1]!()).toEqual({ live: 0, started: 1 })
 })
+
+test('a stop in the lobby holds in the match when the browser blocks storage', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 0, longitude: 0, accuracy: 5 })
+  const count = await countWatches(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError') } })
+  })
+  const { server } = await hosted(page)
+  await page.goto('/join#' + token)
+  await join(page)
+  await page.getByRole('button', { name: 'Enable location' }).click()
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+  server.fail('stop_tracking_v1', ...Array<'NETWORK'>(20).fill('NETWORK'))
+  await page.getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(page.getByText('Stopped on this phone.')).toBeVisible()
+  server.lobby = { ...snapshots.dispersal, revision: server.lobby.revision + 1 } as never
+  await expect(page.getByRole('button', { name: 'Share location again' })).toBeVisible()
+  await page.waitForTimeout(1_000)
+  expect(await count()).toEqual({ live: 0, started: 1 })
+})

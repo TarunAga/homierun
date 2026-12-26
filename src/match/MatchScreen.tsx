@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { MapView } from '../contracts'
+import { deviceStore } from '../location/consent'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import {
   createMatchController, type MatchController, type MatchPorts, type MatchState, type MatchStorage,
@@ -27,10 +28,6 @@ export interface MatchScreenProps {
   onEnded?: (lobbyId: string) => void
   cueOutput?: CueOutput
   storage?: MatchStorage | null
-}
-
-function deviceStore(): MatchStorage | null {
-  try { return window.localStorage } catch { return null }
 }
 
 function Roster({ snapshot }: { snapshot: Exclude<MatchState['snapshot'], null> }) {
@@ -275,7 +272,7 @@ function Connected({
   const [options] = useState(() => ({
     lobbyId, ports, watchLobby,
     cueOutput: cueOutput ?? createBrowserCueOutput(),
-    storage: storage === undefined ? deviceStore() : storage,
+    storage: storage === undefined ? deviceStore : storage,
   }))
   const [controller, setController] = useState<MatchController | null>(null)
 
