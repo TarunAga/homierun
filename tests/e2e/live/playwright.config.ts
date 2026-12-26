@@ -33,6 +33,8 @@ export default defineConfig({
   expect: { timeout: 15_000 },
   use: {
     baseURL,
+    // Name the button that never came, instead of running into the limit of the whole test.
+    actionTimeout: 30_000,
     channel: process.env.PW_CHANNEL || 'chromium',
     viewport: { width: 390, height: 844 },
     trace: 'off',
