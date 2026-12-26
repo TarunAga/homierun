@@ -17,14 +17,18 @@ export function usePreview(ports: GamePorts) {
   const [loading, setLoading] = useState(false)
   const [until, setUntil] = useState(0)
   const latest = useRef('')
+  const flight = useRef('')
   const now = useNow(until > 0)
 
   async function load(settings: Settings) {
     const key = JSON.stringify(settings)
     latest.current = key
+    if (flight.current === key) return
+    flight.current = key
     setLoading(true)
     setProblem(null)
     const { reply, failure } = await runner.run(key, 'preview_zones_v1', () => ({ settings }))
+    if (flight.current === key) flight.current = ''
     if (latest.current !== key) return
     setLoading(false)
     if (failure) setProblem({ key, text: failureText(failure) })

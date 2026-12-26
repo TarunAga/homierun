@@ -296,6 +296,26 @@ test('a pending "use my location" never overwrites the centre later', async ({ p
   expect(await watching(page)).toBe(1)
 })
 
+test('a park outline is only ever shown as the server clips it', async ({ page }) => {
+  await page.goto(lobbyPath + '?park&holdpreview')
+  await expect(page.getByText('Loading the playable zone')).toBeVisible()
+  await expect(page.getByText(/Current zone ·/)).toHaveCount(0)
+  await page.evaluate(() => {
+    window.server.fail('preview_zones_v1', 'NETWORK')
+    window.releasePreview!()
+  })
+  await expect(page.getByRole('alert').filter({ hasText: 'Can’t reach the server' })).toBeVisible()
+  await expect(page.getByText(/Current zone ·/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Load the playable zone again' }).click()
+  await expect(page.getByText('Current zone · 200 m radius with park boundary')).toBeVisible()
+  await expect(page.getByText(/Current zone ·/)).toHaveCount(1)
+
+  await page.evaluate(() => window.server.change({
+    settingsVersion: 2, settings: { ...window.server.lobby.settings, startRadiusM: 300 },
+  }))
+  await expect(page.getByText('Current zone · 300 m radius with park boundary')).toBeVisible()
+})
+
 for (const [how, query] of [['Stop sharing', ''], ['leave', ''], ['cancel', '?as=leader'], ['unmount', '']] as const) {
   test(`the GPS watch really stops on ${how}`, async ({ page }) => {
     await manualGps(page)

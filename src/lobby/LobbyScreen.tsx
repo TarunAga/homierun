@@ -110,14 +110,18 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
     ...(offline ? ['Reconnect to the server first.'] : []),
     ...(cooling ? [waitText(state.cooldownUntil - now)] : []),
   ]
-  const zoneView = useMemo(() => ({
-    center: settings.center,
-    current: { radiusM: settings.startRadiusM, boundary: settings.parkOutline },
-    next: null,
-    position: location.fix,
-  }), [settings, location.fix])
-  const stale = editing !== null && editing.version !== snapshot.settingsVersion
   const shown = preview.for(settings)
+  // Only the server can clip the circle to a park, so never draw the raw outline as the play area.
+  const park = settings.parkOutline !== null
+  const startZone = useMemo(() => park
+    ? null : { radiusM: settings.startRadiusM, boundary: null }, [park, settings.startRadiusM])
+  const zoneView = useMemo(() => startZone && {
+    center: settings.center, current: startZone, next: null, position: location.fix,
+  }, [settings.center, startZone, location.fix])
+  useEffect(() => {
+    if (park && !offline && !shown) void preview.load(settings)
+  }, [park, offline, snapshot.settingsVersion])
+  const stale = editing !== null && editing.version !== snapshot.settingsVersion
 
   if (leader && editing) {
     return <section aria-labelledby="lobby-edit">
@@ -192,12 +196,16 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
       <p>{settings.taggerCount} {settings.taggerCount === 1 ? 'tagger' : 'taggers'} · {settings.startRadiusM} m
         start radius{settings.parkOutline ? ' inside a park outline' : ''} · catch within {settings.catchM} m ·{' '}
         {settings.roundSeconds.map(duration).join(', ')}</p>
-      {/* The round preview brings its own map. */}
-      {!shown && <ZoneMap mountMap={ports.mountMap} view={zoneView} />}
       {shown
-        ? <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} />
-        : <button type="button" disabled={preview.loading || preview.waiting || offline}
-          onClick={() => { void preview.load(settings) }}>Show every round’s zone and timing</button>}
+        ? <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} position={location.fix} />
+        : <>
+          {zoneView
+            ? <ZoneMap mountMap={ports.mountMap} view={zoneView} />
+            : <p role="status">{preview.loading ? 'Loading the playable zone…' : 'The playable zone isn’t loaded yet.'}</p>}
+          <button type="button" disabled={preview.loading || preview.waiting || offline}
+            onClick={() => { void preview.load(settings) }}>
+            {park ? 'Load the playable zone again' : 'Show every round’s zone and timing'}</button>
+        </>}
       <Alert>{preview.problem(settings)}</Alert>
       {leader && <button type="button" disabled={blocked}
         onClick={() => setEditing({ version: snapshot.settingsVersion, draft: draftFrom(settings) })}>Edit settings</button>}

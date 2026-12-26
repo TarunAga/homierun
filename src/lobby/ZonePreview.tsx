@@ -24,8 +24,10 @@ export function ZoneMap({ mountMap, view }: {
 }
 
 /** The server's playable shape for the chosen round, and the next one. Works without a map. */
-export function ZonePreview({ settings, preview, mountMap }: {
+export function ZonePreview({ settings, preview, mountMap, position = null }: {
   settings: Settings, preview: Preview, mountMap: (element: HTMLElement) => MapView
+  /** Shown against the first zone, the one that matters before the game starts. */
+  position?: Parameters<MapView['render']>[0]['position']
 }) {
   const [chosen, choose] = useState(0)
   const index = Math.min(chosen, preview.rounds.length - 1)
@@ -60,6 +62,9 @@ export function ZonePreview({ settings, preview, mountMap }: {
     </svg>
     <p>Solid line: round {index + 1}. {next ? 'Dashed line: the following zone. ' : ''}North is up.</p>
     <ZoneMap mountMap={mountMap}
-      view={{ center: settings.center, current: round.zone, next: next?.zone ?? null, position: null }} />
+      view={{
+        center: settings.center, current: round.zone, next: next?.zone ?? null,
+        position: index === 0 ? position : null,
+      }} />
   </div>
 }
