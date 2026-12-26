@@ -172,11 +172,13 @@ Promise<GameResult> {
     await Promise.allSettled(background)
     for (const phone of phones) phone.close()
     result.propagation = ledger.finish()
+    // Also when the game itself failed.
+    ledger.violations.forEach(world.violation)
   }
   return result
 }
 
-export interface PressureResult { refused: boolean; throttled: boolean; held: boolean; problems: string[]; ledger: GameLedger }
+export interface PressureResult { refused: boolean; throttled: boolean; held: boolean; problems: string[] }
 
 /**
  * A small extra lobby while every match slot is taken. Its start must be refused, one of its phones floods
@@ -185,7 +187,7 @@ export interface PressureResult { refused: boolean; throttled: boolean; held: bo
 export async function applyPressure(world: World, phones: Phone[], options: GameSettings,
   hold: ((lobbyId: string) => Promise<boolean>) | null, onLobby: (lobbyId: string) => void): Promise<PressureResult> {
   const ledger = new GameLedger()
-  const result: PressureResult = { refused: false, throttled: false, held: false, problems: [], ledger }
+  const result: PressureResult = { refused: false, throttled: false, held: false, problems: [] }
   const [leader, , noisy] = phones as [Phone, Phone, Phone]
   const lobbyId = await gather(world, phones, leader, options, ledger)
   onLobby(lobbyId)
@@ -231,6 +233,7 @@ export async function applyPressure(world: World, phones: Phone[], options: Game
     await leader.command('manage_lobby_v1', () => ({ lobbyId, settingsVersion: 1, action: 'cancel' as const })).catch(() => {})
     for (const phone of phones) phone.close()
     ledger.finish()
+    ledger.violations.forEach(world.violation)
   }
   return result
 }

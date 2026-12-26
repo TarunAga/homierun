@@ -50,7 +50,8 @@ export interface World {
   record(request: RequestRecord): void
   /** Time spent on checks, which is work of the runner and not of a phone. */
   checked(ms: number): void
-  problem(text: string): void
+  /** Reports something that a correct client or server never does. */
+  violation(text: string): void
   renew(guest: Guest): Promise<void>
 }
 
@@ -170,9 +171,9 @@ export class Phone {
 
   enter(signal: AbortSignal | null | undefined) {
     // The app may give up on a request and send another. Only requests that still count may not overlap.
-    if ([...this.syncing].some(other => !other?.aborted)) this.world.problem('A phone had two heartbeats in flight')
+    if ([...this.syncing].some(other => !other?.aborted)) this.world.violation('A phone had two heartbeats in flight')
     if (this.monitor && performance.now() < this.blockedUntil - 50 && this.waits) {
-      this.world.problem('A phone ignored a retry delay')
+      this.world.violation('A phone ignored a retry delay')
     }
     this.syncing.add(signal ?? null)
   }
@@ -226,7 +227,7 @@ export class Phone {
       lobbyId,
       onReply: reply => this.take(reply),
       onError: error => {
-        if (error.code !== 'NETWORK') this.world.problem(`The transport reported ${error.code}`)
+        if (error.code !== 'NETWORK') this.world.violation(`The transport reported ${error.code}`)
       },
     })
   }

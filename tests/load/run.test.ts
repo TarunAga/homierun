@@ -52,7 +52,7 @@ describe('a simulated phone', () => {
     problems = []
     world = {
       target: { kind: 'local', origin: 'http://127.0.0.1:60421', key: 'k' }, clock: new ServerClock(), random: () => 0,
-      stage: 'test', record: request => { records.push(request) }, checked() {}, problem: text => { problems.push(text) },
+      stage: 'test', record: request => { records.push(request) }, checked() {}, violation: text => { problems.push(text) },
       renew: async () => {},
     }
   })

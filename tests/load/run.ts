@@ -146,26 +146,40 @@ export async function main(args: readonly string[]): Promise<number> {
     problems.set(text, (problems.get(text) ?? 0) + 1)
     report.problems = [...problems].map(([name, count]) => count > 1 ? `${name} (${count} times)` : name)
   }
+  let violations = 0
+  /** The game broke one of its own rules, as opposed to trouble with the run. Either one fails the run. */
+  const violation = (text: string) => {
+    violations++
+    problem(text)
+  }
   let requests: RequestRecord[] = []
   let checkMs = 0
   const world: World = {
     target, clock: new ServerClock(), random: seeded(options.seed), stage: 'setup',
     record: request => { requests.push(request) },
     checked: ms => { checkMs += ms },
-    problem,
+    violation,
     renew: guest => refresh(target, guest),
   }
 
   const guests: Guest[] = []
   const lobbies: string[] = []
   const phones: Phone[] = []
-  // IDs of synthetic guests only, so that an interrupted run can be tidied by the next one.
-  const journal = () => writeFileSync(leftovers, JSON.stringify({ project, guests: guests.map(({ id }) => id), lobbies }))
+  // What a killed run leaves behind, so that the next one can tidy up. IDs and the match limit only.
+  const left = JSON.parse(read('test-results/load/leftovers.json') || '{}') as {
+    project?: string; guests?: string[]; lobbies?: string[]; admission?: { open: boolean; max: number }
+  }
+  const old = left.project === project ? left : {}
+  const before = old.admission ?? await db?.admission()
+  const journal = () => writeFileSync(leftovers, JSON.stringify({
+    project, admission: before, guests: [...old.guests ?? [], ...guests.map(({ id }) => id)],
+    lobbies: [...old.lobbies ?? [], ...lobbies],
+  }))
   let stopping = false
   let interrupts = 0
   const interrupt = () => {
     stopping = true
-    log('Stopping. Results so far are kept.')
+    problem('The run was stopped early')
     if (++interrupts > 2) process.exit(130)
   }
   process.on('SIGINT', interrupt)
@@ -175,17 +189,19 @@ export async function main(args: readonly string[]): Promise<number> {
   process.on('unhandledRejection', stray)
   process.on('uncaughtException', stray)
 
-  const realFetch = globalThis.fetch
-  globalThis.fetch = createWire(world, () => phones, guardFetch(target, realFetch))
+  globalThis.fetch = createWire(world, () => phones, guardFetch(target, globalThis.fetch))
   // The sync loop asks the page whether it is visible. These phones always are.
   Object.assign(globalThis, { document: { hidden: false, addEventListener() {}, removeEventListener() {} } })
 
-  const before = await db?.admission()
   save()
   try {
     if (db) {
-      const old = JSON.parse(read('test-results/load/leftovers.json') || '{}') as { project?: string; guests?: string[]; lobbies?: string[] }
-      if (old.project === project && old.guests?.length) await db.remove(old.guests, old.lobbies ?? [])
+      if (old.guests?.length) {
+        await db.remove(old.guests, old.lobbies ?? [])
+        log(`Removed ${old.guests.length} guests that an earlier run left behind.`)
+        old.guests = old.lobbies = []
+      }
+      journal()
     }
     const needed = Math.max(...stages.map(stage => stage.lobbies * stage.players)) + 3
     log(`Creating ${needed} synthetic guests on the ${target.kind} target.`)
@@ -215,22 +231,15 @@ export async function main(args: readonly string[]): Promise<number> {
   } catch (error) {
     problem(error instanceof Error ? error.message : 'The run failed')
   } finally {
-    globalThis.fetch = realFetch
+    // An interrupted task may still try to send. Nothing leaves the process from here on.
+    globalThis.fetch = async () => { throw new Refusal('The run is over.') }
     if (db) {
       await db.stop()
-      report.cleanup = await db.remove(guests.map(({ id }) => id), lobbies)
-        .then(left => {
-          if (left) throw new Error('guests remain')
-          rmSync(leftovers, { force: true })
-          return `Removed ${guests.length} guests and ${lobbies.length} lobbies.`
-        })
-        .catch(error => { problem('Cleanup failed'); return `Failed: ${(error as Error).message}. The next run tries again.` })
-      if (before) await db.setAdmission(before.open, before.max).catch(() => problem('The match limit was not restored'))
+      report.cleanup = await tidy(db)
     } else {
       report.cleanup = 'No database access. Lobbies end by themselves and the hourly job deletes idle guests after 24 hours.'
     }
     process.off('SIGINT', interrupt).off('SIGTERM', interrupt)
-    process.off('unhandledRejection', stray).off('uncaughtException', stray)
   }
 
   const outcome = report.complete && !problems.size ? verdict(report.checks) : 'missed'
@@ -240,11 +249,23 @@ export async function main(args: readonly string[]): Promise<number> {
   console.log(`\n${describe(report)}\nResults: test-results/load/${stamp}-${options.mode}.json`)
   return exitCode(outcome)
 
+  async function tidy(db: Database) {
+    try {
+      if (before) await db.setAdmission(before.open, before.max)
+      if (await db.remove(guests.map(({ id }) => id), lobbies)) throw new Error('guests remain')
+      rmSync(leftovers, { force: true })
+      return `Removed ${guests.length} guests and ${lobbies.length} lobbies, and restored the match limit.`
+    } catch (error) {
+      problem('Cleanup failed')
+      return `Failed: ${(error as Error).message}. The next run tries again.`
+    }
+  }
+
   async function playStage(stage: Stage, extra: Phone[]) {
     world.stage = stage.name
     requests = []
     checkMs = 0
-    const early = problems.size
+    const early = violations
     const delay = monitorEventLoopDelay({ resolution: 10 })
     db?.drain()
     if (db) await db.setAdmission(true, stage.lobbies)
@@ -283,7 +304,7 @@ export async function main(args: readonly string[]): Promise<number> {
       for (const phone of dropped) phone.goOnline()
       await pause(6000)
       reconnected = dropped.every(phone => phone.answeredAt > back)
-      if (!reconnected) problem('A phone did not recover after the reconnect wave')
+      if (!reconnected && !stopping) violation('A phone did not recover after the reconnect wave')
     }
 
     delay.enable()
@@ -310,13 +331,12 @@ export async function main(args: readonly string[]): Promise<number> {
                 if (index !== 0) return
                 wave = dropOut(ledger.roundOneEndsAt ?? 0, stage.first.roundSeconds[0]! * 1000)
                 applyPressure(world, extra, twoRounds, db && (id => db.hold(id, 2.5)), track)
-                  .then(outcome => { pressure = outcome; outcome.problems.forEach(problem) })
+                  .then(outcome => { pressure = outcome; outcome.problems.forEach(violation) })
                   .catch(error => problem(`Pressure: ${(error as Error).message}`))
               },
             } : {}),
           })
           results.push(result)
-          for (const violation of result.ledger.violations) problem(violation)
           log(`${stage.name}: lobby ${index + 1} finished game ${game + 1} with ${result.ledger.eliminations} eliminations.`)
         } catch (error) {
           if (waiting) settled++
@@ -325,10 +345,9 @@ export async function main(args: readonly string[]): Promise<number> {
       }
     })
     await Promise.all(loops)
-    await wave
+    if (!stopping) await wave
     // The extra lobby is small and short, but give it time to close itself.
     await until(() => pressure !== undefined || stopping, 45_000, 'the extra lobby').catch(() => problem('The extra lobby did not finish'))
-    for (const violation of pressure?.ledger.violations ?? []) problem(violation)
     delay.disable()
 
     const minutes = (performance.now() - started) / 60_000
@@ -344,12 +363,12 @@ export async function main(args: readonly string[]): Promise<number> {
     for (const game of games) {
       const result = results.find(({ lobbyId }) => lobbyId === game.lobby)
       if (!result) continue
-      if (game.matches !== 1) problem('A lobby does not have exactly one match')
-      if (game.repeated) problem('A seat has more than one outcome')
-      if (game.late) problem('An outcome was recorded outside its round')
-      if (game.positions) problem('Positions remain after a game')
-      if (game.status !== 'finished') problem('A finished game is not finished in the database')
-      if (game.revision !== result.ledger.lastRevision) problem('The phones and the database disagree on the last revision')
+      if (game.matches !== 1) violation('A lobby does not have exactly one match')
+      if (game.repeated) violation('A seat has more than one outcome')
+      if (game.late) violation('An outcome was recorded outside its round')
+      if (game.positions) violation('Positions remain after a game')
+      if (game.status !== 'finished') violation('A finished game is not finished in the database')
+      if (game.revision !== result.ledger.lastRevision) violation('The phones and the database disagree on the last revision')
     }
 
     const summary = summarize({
@@ -379,10 +398,10 @@ export async function main(args: readonly string[]): Promise<number> {
           spread(results.slice(-teams.length).map(({ roundOneEndsAt }) => roundOneEndsAt)) > 2000 } : {}),
       } : {}),
     }
-    const violations = problems.size - early
+    const broken = violations - early
     const clientDelay = delay.percentile(99) / 1e6
     const facts: StageFacts = {
-      name: stage.name, summary, minMinutes: stage.minMinutes, scenarios, violations,
+      name: stage.name, summary, minMinutes: stage.minMinutes, scenarios, violations: broken,
       alerts: db ? [...alerts] : null, slowestJobMs: jobs?.slowestMs ?? null, clientDelayMs: clientDelay,
     }
     const calls = (statements?.calls ?? 0) - (statementsBefore?.calls ?? 0)
@@ -390,7 +409,7 @@ export async function main(args: readonly string[]): Promise<number> {
     return {
       facts,
       details: {
-        name: stage.name, ...summary, scenarios, violations,
+        name: stage.name, ...summary, scenarios, violations: broken,
         startSpreadMs: Number.isFinite(spread(firstGames.map(({ startedAt }) => startedAt)))
           ? Math.round(spread(firstGames.map(({ startedAt }) => startedAt))) : null,
         // The runner's own cost, kept apart from the service.
