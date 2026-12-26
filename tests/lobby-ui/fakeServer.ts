@@ -20,6 +20,13 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
     /** Queued failures per command or manage action. */
     failures: new Map<string, Failure[]>(),
     calls: [] as { name: string, input: Record<string, unknown> }[],
+    holds: new Map<string, Promise<void>>(),
+    /** Keeps replies to this command back until the returned function is called. */
+    hold(name: string) {
+      let release = () => {}
+      server.holds.set(name, new Promise<void>(resolve => { release = resolve }))
+      return () => { server.holds.delete(name); release() }
+    },
     retryAfterMs: undefined as number | undefined,
     fail(name: string, ...codes: Failure[]) { server.failures.set(name, codes) },
     change(change: Partial<Waiting>) {
@@ -46,6 +53,7 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
       if (!parsed.success) return { ok: false, code: 'INVALID_INPUT' }
       const input = parsed.data.input as Record<string, unknown> & { action?: string }
       server.calls.push({ name, input: structuredClone(request.input) as Record<string, unknown> })
+      await server.holds.get(name)
       if (server.offline) throw new TransportError('NETWORK')
       const failure = server.failures.get(input.action ?? name)?.shift() ?? server.failures.get(name)?.shift()
       if (failure === 'NETWORK') throw new TransportError('NETWORK')

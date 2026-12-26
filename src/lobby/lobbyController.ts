@@ -46,6 +46,7 @@ export function createLobbyController({
   let watch: LobbyWatch | undefined
   let leaving = false
   let moved = false
+  let readying: AbortController | undefined
   let state: LobbyState = {
     snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
     busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false,
@@ -142,6 +143,12 @@ export function createLobbyController({
     }
   }
 
+  /** Sharing again is new consent, so a later Stop must be a new request. */
+  function sharingAgain() {
+    runner.forget('stop_tracking_v1')
+    if (state.stopUnsent) set({ stopUnsent: false })
+  }
+
   const base = () => ({ lobbyId, settingsVersion: state.snapshot!.settingsVersion })
 
   return {
@@ -158,12 +165,20 @@ export function createLobbyController({
     offerFix(fix: Fix) {
       // Preflight fixes leave the phone only while this player is ready.
       const { snapshot } = state
-      if (snapshot?.roster.some(member => member.seatId === snapshot.selfSeatId && member.ready)) watch?.offerFix(fix)
+      if (snapshot?.roster.some(member => member.seatId === snapshot.selfSeatId && member.ready)) {
+        sharingAgain()
+        watch?.offerFix(fix)
+      }
     },
     ready: (fix: Fix) => command('ready', async () => {
+      sharingAgain()
+      // The transport restamps the fix on each call, so a retry is a new request with the newest fix.
+      runner.forget('set_ready_v1')
       const input = base()
-      return settle(await runner.run(String(input.settingsVersion), 'set_ready_v1',
-        () => ({ ...input, ready: true as const, fix })), 'ready')
+      const attempt = readying = new AbortController()
+      const outcome = await runner.run(String(input.settingsVersion), 'set_ready_v1',
+        () => ({ ...input, ready: true as const, fix }), attempt.signal)
+      return !attempt.signal.aborted && settle(outcome, 'ready')
     }),
     unready: () => command('unready', async () => {
       runner.forget('set_ready_v1')
@@ -173,6 +188,7 @@ export function createLobbyController({
     }),
     /** Never blocked by another command or a cooldown. */
     async stopSharing() {
+      readying?.abort()
       runner.forget('set_ready_v1')
       watch?.discardFixes()
       set({ stopUnsent: false, notice: '' })

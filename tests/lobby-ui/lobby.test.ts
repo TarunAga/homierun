@@ -192,3 +192,66 @@ describe('lobby controller', () => {
     expect(second!.requestId).toBe(first!.requestId)
   })
 })
+
+describe('stopping and readying again', () => {
+  const now = () => {
+    vi.setSystemTime(new Date(fix.capturedAt))
+    return (offset = 0) => ({ ...fix, fixId: crypto.randomUUID(), capturedAt: new Date(Date.now() + offset).toISOString() })
+  }
+  const member = () => setup(createFakeServer(waitingLobby()))
+  const selfReady = (state: () => ReturnType<typeof createLobbyController>['getState'] extends () => infer S ? S : never) =>
+    state().snapshot?.roster.find(m => m.seatId === self)?.ready
+
+  it('sends a new stop after the player readied again', async () => {
+    const at = now()
+    const { server, controller, state } = await member()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await controller.stopSharing()
+    await controller.ready(at())
+    expect(state().stopUnsent).toBe(false)
+    await controller.stopSharing()
+    const [lost, later] = server.sent('stop_tracking_v1')
+    expect(later!.requestId).not.toBe(lost!.requestId)
+  })
+
+  it('sends a new stop after fixes flowed again without a new ready', async () => {
+    const at = now()
+    const { server, controller, state } = await member()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(3000)
+    controller.offerFix(at(1))
+    expect(state().stopUnsent).toBe(false)
+    await controller.stopSharing()
+    const [lost, later] = server.sent('stop_tracking_v1')
+    expect(later!.requestId).not.toBe(lost!.requestId)
+  })
+
+  it('ignores a ready reply that arrives after Stop sharing', async () => {
+    const at = now()
+    const lobby = waitingLobby()
+    lobby.roster = lobby.roster.map(m => ({ ...m, ready: false }))
+    const { server, controller, state } = await setup(createFakeServer(lobby))
+    const release = server.hold('set_ready_v1')
+    const readying = controller.ready(at())
+    await controller.stopSharing()
+    release()
+    expect(await readying).toBe(false)
+    expect(selfReady(state)).toBe(false)
+    expect(state().notice).toBe('')
+    expect(state().busy).toBeNull()
+  })
+
+  it('always readies with the fix just offered, under a new requestId', async () => {
+    const at = now()
+    const { server, controller } = await member()
+    server.fail('set_ready_v1', 'NETWORK')
+    await controller.ready(at())
+    await vi.advanceTimersByTimeAsync(11_000)
+    const fresh = at()
+    expect(await controller.ready(fresh)).toBe(true)
+    const [first, second] = server.sent('set_ready_v1')
+    expect(second!.requestId).not.toBe(first!.requestId)
+    expect(second!.fix).toMatchObject({ fixId: fresh.fixId })
+  })
+})
