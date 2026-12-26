@@ -2,6 +2,7 @@
 // own local stack, or a staging project that somebody named on purpose for this one command.
 import { lookup } from 'node:dns/promises'
 import { BlockList } from 'node:net'
+import denylist from './production.json'
 
 type Env = Record<string, string | undefined>
 
@@ -21,6 +22,8 @@ export interface TargetInput {
   file: Env
   /** The API port in this checkout's supabase/config.toml. */
   localPort: number
+  /** The tracked list of production projects. Tests pass their own. */
+  production?: { projectRefs: string[]; hosts: string[] }
 }
 
 const refPattern = /^[a-z0-9]{20}$/
@@ -35,7 +38,7 @@ function claims(key: string): Record<string, unknown> | null {
   }
 }
 
-export function chooseTarget({ name, shell, file, localPort }: TargetInput): Target {
+export function chooseTarget({ name, shell, file, localPort, production: listed = denylist }: TargetInput): Target {
   if (name !== 'local' && name !== 'staging') throw new Refusal('Load tests run against local or staging only.')
   const rawUrl = shell.VITE_SUPABASE_URL ?? file.VITE_SUPABASE_URL
   const key = shell.VITE_SUPABASE_PUBLISHABLE_KEY ?? file.VITE_SUPABASE_PUBLISHABLE_KEY
@@ -61,7 +64,8 @@ export function chooseTarget({ name, shell, file, localPort }: TargetInput): Tar
   if (key.startsWith('sb_secret_') || (claimed && claimed.role !== 'anon')) {
     throw new Refusal('Use the publishable key. Load tests never take a secret key.')
   }
-  const production = [shell, file].flatMap(env => [env.PRODUCTION_PROJECT_REF, env.PRODUCTION_ORIGIN])
+  const production = [...listed.projectRefs, ...listed.hosts,
+    ...[shell, file].flatMap(env => [env.PRODUCTION_PROJECT_REF, env.PRODUCTION_ORIGIN])]
     .filter(value => value !== undefined && value.trim() !== '')
     .map(value => value!.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''))
   if (production.some(value => url.hostname.includes(value) || claimed?.ref === value)) {
@@ -84,6 +88,13 @@ export function chooseTarget({ name, shell, file, localPort }: TargetInput): Tar
   if (!refPattern.test(staging) || !refPattern.test(live) || staging === live) {
     throw new Refusal('Set STAGING_PROJECT_REF and a different PRODUCTION_PROJECT_REF in the shell.')
   }
+  // The two variables are easy to swap. Only the tracked list says which project is production.
+  if (!listed.projectRefs.length) {
+    throw new Refusal('Staging stays closed until tests/load/production.json names the production project.')
+  }
+  if (!listed.projectRefs.includes(live)) {
+    throw new Refusal('PRODUCTION_PROJECT_REF is not in tests/load/production.json. Check that the two references are not swapped.')
+  }
   const origin = `https://${staging}.supabase.co`
   if (shell.LOAD_STAGING_ORIGIN !== origin) {
     throw new Refusal('Set LOAD_STAGING_ORIGIN in the shell to the origin of the staging project.')
@@ -91,6 +102,19 @@ export function chooseTarget({ name, shell, file, localPort }: TargetInput): Tar
   if (url.origin !== origin) throw new Refusal('VITE_SUPABASE_URL is not the staging project.')
   if (claimed && claimed.ref !== staging) throw new Refusal('The API key belongs to another project.')
   return { kind: 'staging', origin, key }
+}
+
+/** A proxy taken from the environment would receive every request, loopback included, with its token. */
+export function refuseProxy(env: Env, flags: readonly string[] = []) {
+  const on = env.NODE_USE_ENV_PROXY !== undefined && !['', '0'].includes(env.NODE_USE_ENV_PROXY.trim())
+  if (on || [...flags, env.NODE_OPTIONS ?? ''].some(flag => flag.includes('use-env-proxy'))) {
+    throw new Refusal('Node would send requests through a proxy. Unset NODE_USE_ENV_PROXY and --use-env-proxy.')
+  }
+}
+
+/** The database commands must reach the Docker engine of this computer. */
+export function checkDockerHost(host: string) {
+  if (!/^(unix|npipe):\/\/\S+$/.test(host.trim())) throw new Refusal('Docker points at another computer.')
 }
 
 const loopback = new BlockList()

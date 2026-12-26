@@ -1,7 +1,8 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { chooseTarget, guardFetch, Refusal, verifyAddress, type Target, type TargetInput } from './target'
+import tracked from './production.json'
+import { checkDockerHost, chooseTarget, guardFetch, refuseProxy, Refusal, verifyAddress, type Target, type TargetInput } from './target'
 
 const staging = 'stagingaaaaaaaaaaaaa'
 const production = 'productionbbbbbbbbbb'
@@ -14,7 +15,8 @@ const hosted = {
   STAGING_PROJECT_REF: staging, PRODUCTION_PROJECT_REF: production, LOAD_STAGING_ORIGIN: `https://${staging}.supabase.co`,
 }
 const choose = (input: Partial<TargetInput>) =>
-  chooseTarget({ name: 'local', shell: {}, file: local, localPort: 60421, ...input })
+  chooseTarget({ name: 'local', shell: {}, file: local, localPort: 60421,
+    production: { projectRefs: [production], hosts: ['play.example.com'] }, ...input })
 
 describe('allowed targets', () => {
   it.each(['http://127.0.0.1:60421', 'http://localhost:60421', 'http://[::1]:60421/'])('accepts %s', url => {
@@ -91,6 +93,40 @@ describe('refused targets', () => {
     ['the key of another project', { VITE_SUPABASE_PUBLISHABLE_KEY: jwt({ role: 'anon', ref: production }) }],
   ])('refuses staging with %s', (_, change) => {
     expect(() => choose({ name: 'staging', shell: { ...hosted, ...change }, file: {} })).toThrow(Refusal)
+  })
+
+  it('keeps staging closed while production is unknown', () => {
+    expect(() => choose({ name: 'staging', shell: hosted, file: {}, production: { projectRefs: [], hosts: [] } })).toThrow(Refusal)
+    // Holds for the tracked file until it names the real project.
+    if (!tracked.projectRefs.length) {
+      expect(() => chooseTarget({ name: 'staging', shell: hosted, file: {}, localPort: 60421 })).toThrow('production.json')
+    }
+  })
+
+  it('refuses swapped references', () => {
+    const swapped = { ...hosted, STAGING_PROJECT_REF: production, PRODUCTION_PROJECT_REF: staging,
+      LOAD_STAGING_ORIGIN: `https://${production}.supabase.co`, VITE_SUPABASE_URL: `https://${production}.supabase.co` }
+    expect(() => choose({ name: 'staging', shell: swapped, file: {} })).toThrow(Refusal)
+    // The same mistake with an address that was right.
+    expect(() => choose({ name: 'staging', shell: { ...hosted, PRODUCTION_PROJECT_REF: 'anotherccccccccccccc' }, file: {} }))
+      .toThrow(Refusal)
+  })
+
+  it('refuses a proxy from the environment', () => {
+    expect(() => refuseProxy({})).not.toThrow()
+    expect(() => refuseProxy({ NODE_USE_ENV_PROXY: '0', HTTP_PROXY: 'http://example.com' })).not.toThrow()
+    expect(() => refuseProxy({ NODE_USE_ENV_PROXY: '1' })).toThrow(Refusal)
+    expect(() => refuseProxy({ NODE_OPTIONS: '--use-env-proxy' })).toThrow(Refusal)
+    expect(() => refuseProxy({}, ['--use-env-proxy'])).toThrow(Refusal)
+  })
+
+  it('refuses the Docker engine of another computer', () => {
+    for (const host of ['unix:///var/run/docker.sock', 'npipe:////./pipe/dockerDesktopLinuxEngine\n']) {
+      expect(() => checkDockerHost(host)).not.toThrow()
+    }
+    for (const host of ['', 'tcp://10.0.0.5:2375', 'ssh://user@example.com', 'https://example.com', 'tcp://127.0.0.1:2375']) {
+      expect(() => checkDockerHost(host)).toThrow(Refusal)
+    }
   })
 
   it('refuses a local name that points at another computer', async () => {

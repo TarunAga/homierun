@@ -1,15 +1,28 @@
 // Reads the local database beside the load: lock waits, connections, processor time, jobs and table sizes.
 // Every command is a separate process, because waiting for one here would hold up the simulated phones.
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import type { Readable, Writable } from 'node:stream'
 import type { LockWait } from './metrics'
-import { Refusal } from './target'
+import { checkDockerHost, Refusal } from './target'
 
 const sampler = 'homierun-load-sampler'
 export const lockSampleMs = 50
 
-function run(command: string, args: string[], input = ''): Promise<string> {
+/** The parts of a child process that are used here, so that tests can stand in for Docker. */
+export interface Process {
+  stdout: Readable
+  stderr: Readable
+  stdin: Writable
+  on(event: 'error', listener: (error: Error) => void): unknown
+  on(event: 'close', listener: (code: number | null) => void): unknown
+  kill(): unknown
+}
+export type Launch = (command: string, args: string[]) => Process
+const launchProcess: Launch = (command, args) => spawn(command, args, { windowsHide: true })
+
+function run(launch: Launch, command: string, args: string[], input = ''): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true })
+    const child = launch(command, args)
     let out = ''
     let errors = ''
     child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
@@ -50,20 +63,23 @@ interface Tick { connections: number; active: number }
 
 export class Database {
   private readonly container: string
-  private readonly children: ChildProcess[] = []
+  private readonly children: Process[] = []
   private readonly open = new Map<number, { start: number; last: number; type: string }>()
   private readonly holds: { from: number; to: number }[] = []
   private waits: (LockWait & { start: number })[] = []
   private ticks: Tick[] = []
   private processor = new Map<string, number[]>()
 
-  constructor(private readonly project: string) {
+  constructor(private readonly project: string, private readonly launch: Launch = launchProcess) {
     this.container = `supabase_db_${project}`
   }
 
   /** The port must belong to this checkout's own gateway and not to a tunnel that listens there. */
   async confirm(apiPort: number) {
-    const ports = await run('docker', ['port', `supabase_kong_${this.project}`]).catch(() => '')
+    if (process.env.DOCKER_HOST) checkDockerHost(process.env.DOCKER_HOST)
+    checkDockerHost(await run(this.launch, 'docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'])
+      .catch(() => ''))
+    const ports = await run(this.launch, 'docker', ['port', `supabase_kong_${this.project}`]).catch(() => '')
     if (!ports.split('\n').some(line => line.trim().endsWith(`:${apiPort}`))) {
       throw new Refusal('The local stack of this checkout is not running on this port.')
     }
@@ -71,11 +87,16 @@ export class Database {
   }
 
   query(sql: string) {
-    return run('docker', ['exec', '-i', this.container, 'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt',
+    return run(this.launch, 'docker', ['exec', '-i', this.container, 'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt',
       '-v', 'ON_ERROR_STOP=1'], sql)
   }
 
   private async json<T>(sql: string) { return JSON.parse(await this.query(sql)) as T }
+
+  /** Proves that this database belongs to the address that the guests came from. */
+  async knows(guest: string) {
+    return await this.query(`select count(*) from auth.users where is_anonymous and id = any (${list([guest])});`) === '1'
+  }
 
   health() { return this.json<Health>('select game.health();') }
 
@@ -143,11 +164,11 @@ export class Database {
 
   async startSampling() {
     await this.stopSampler()
-    const locks = spawn('docker', ['exec', '-i', '-e', `PGAPPNAME=${sampler}`, this.container,
-      'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt'], { windowsHide: true })
+    const locks = this.launch('docker', ['exec', '-i', '-e', `PGAPPNAME=${sampler}`, this.container,
+      'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt'])
     this.children.push(locks)
     this.lines(locks, line => this.tick(line))
-    locks.stdin!.end(`select extract(epoch from clock_timestamp()),
+    locks.stdin.end(`select extract(epoch from clock_timestamp()),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'
         and state = 'active'),
@@ -155,7 +176,7 @@ export class Database {
         from pg_locks where not granted and waitstart is not null) \\watch i=${lockSampleMs / 1000}\n`)
 
     const containers = ['db', 'rest', 'auth', 'kong'].map(part => `supabase_${part}_${this.project}`)
-    const stats = spawn('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}', ...containers], { windowsHide: true })
+    const stats = this.launch('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}', ...containers])
     this.children.push(stats)
     this.lines(stats, line => {
       const found = /supabase_(db|rest|auth|kong)_\S+ ([\d.]+)%/.exec(line)
@@ -163,10 +184,10 @@ export class Database {
     })
   }
 
-  private lines(child: ChildProcess, take: (line: string) => void) {
+  private lines(child: Process, take: (line: string) => void) {
     let rest = ''
     child.on('error', () => {})
-    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       const parts = (rest + chunk).split('\n')
       rest = parts.pop() ?? ''
       parts.forEach(take)

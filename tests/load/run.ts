@@ -10,7 +10,7 @@ import { applyPressure, playGame, settings, type GameResult, type GameSettings }
 import { refresh, signUp, type Guest } from './guests'
 import { percentiles, summarize, type RequestRecord } from './metrics'
 import { createWire, networkDelayMs, pause, Phone, seeded, ServerClock, until, type World } from './phone'
-import { chooseTarget, guardFetch, Refusal, verifyAddress } from './target'
+import { chooseTarget, guardFetch, refuseProxy, Refusal, verifyAddress } from './target'
 
 interface Stage {
   name: string
@@ -89,6 +89,7 @@ function processorMeter() {
 
 export async function main(args: readonly string[]): Promise<number> {
   const options = readOptions(args)
+  refuseProxy(process.env, process.execArgv)
   const config = read('supabase/config.toml')
   const project = /^project_id = "([\w-]+)"/m.exec(config)?.[1] ?? ''
   const localPort = Number(/^\[api\][^[]*?^port = (\d+)/ms.exec(config)?.[1])
@@ -208,11 +209,14 @@ export async function main(args: readonly string[]): Promise<number> {
     const needed = Math.max(...stages.map(stage => stage.lobbies * stage.players)) + 3
     log(`Creating ${needed} synthetic guests on the ${target.kind} target.`)
     while (guests.length < needed && !stopping) {
-      const batch = Array.from({ length: Math.min(4, needed - guests.length) },
+      const batch = Array.from({ length: guests.length ? Math.min(4, needed - guests.length) : 1 },
         () => signUp(target, process.env.LOAD_CAPTCHA_TOKEN).then(guest => { guests.push(guest) }))
       const failed = (await Promise.allSettled(batch)).find(({ status }) => status === 'rejected')
       journal()
       if (failed) throw (failed as PromiseRejectedResult).reason
+      if (db && guests.length === 1 && !await db.knows(guests[0]!.id)) {
+        throw new Refusal('The first guest is not in the local database, so the address leads somewhere else.')
+      }
     }
     const extra = guests.slice(-3).map((guest, i) => new Phone(needed - 3 + i, guest, world, 'pressure'))
     phones.push(...guests.slice(0, -3).map((guest, index) => new Phone(index, guest, world)), ...extra)
