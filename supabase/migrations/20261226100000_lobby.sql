@@ -225,5 +225,98 @@ begin
 exception when data_exception then return null;
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Park geometry. Work in metres on an azimuthal equidistant plane around the
+-- centre. Distances from the centre are exact there at any latitude and across
+-- the antimeridian, so a zone is a true disk. An outline edge is the straight
+-- line on that plane, which is the short way round on the ground.
+-- ---------------------------------------------------------------------------
+create function game.to_local(p_shape gis.geometry, p_center jsonb) returns gis.geometry
+language sql immutable set search_path = ''
+return gis.st_transform(p_shape, '+proj=longlat +datum=WGS84 +no_defs',
+  format('+proj=aeqd +lat_0=%s +lon_0=%s +datum=WGS84 +units=m', p_center ->> 'lat', p_center ->> 'lng'));
+
+create function game.from_local(p_shape gis.geometry, p_center jsonb) returns gis.geometry
+language sql immutable set search_path = ''
+return gis.st_setsrid(gis.st_transform(p_shape,
+  format('+proj=aeqd +lat_0=%s +lon_0=%s +datum=WGS84 +units=m', p_center ->> 'lat', p_center ->> 'lng'),
+  '+proj=longlat +datum=WGS84 +no_defs'), 4326);
+
+-- The usable outline in metres. Null without an outline, or when it is not a
+-- simple ring around the centre. Edges further than 100 km from the centre
+-- would no longer match the line a map draws, so refuse them.
+create function game.local_outline(p_settings jsonb) returns gis.geometry
+language plpgsql immutable set search_path = '' as $$
+declare
+  outline jsonb := nullif(p_settings -> 'parkOutline', 'null');
+  origin constant gis.geometry := gis.st_point(0, 0);
+  park gis.geometry;
+begin
+  if outline is null then return null; end if;
+  -- One place on the ground can have two spellings at 180 degrees or a pole.
+  if exists (select from jsonb_array_elements(outline #> '{coordinates,0}') with ordinality as r(point, n)
+    where n > 1 group by point -> 1,
+      case when abs((point ->> 1)::float8) = 90 then 0 else mod((point ->> 0)::numeric + 180, 360) end
+    having count(*) > 1) then return null; end if;
+  park := game.to_local(gis.st_geomfromgeojson(outline), p_settings -> 'center');
+  if gis.st_maxdistance(park, origin) <= 100000
+    and (gis.st_isvaliddetail(park)).valid and gis.st_contains(park, origin) then return park; end if;
+  return null;
+end $$;
+
+-- Metres from a position to the nearest outline edge, negative outside. Null
+-- without an outline. Check the circle separately with a geography distance.
+create function game.perimeter_margin(p_settings jsonb, p_lat float8, p_lng float8) returns float8
+language plpgsql immutable set search_path = '' as $$
+declare
+  park gis.geometry := game.local_outline(p_settings);
+  place gis.geometry;
+begin
+  if park is null then return null; end if;
+  place := game.to_local(gis.st_point(p_lng, p_lat, 4326), p_settings -> 'center');
+  return gis.st_distance(place, gis.st_boundary(park))
+    * case when gis.st_contains(park, place) then 1 else -1 end;
+end $$;
+
+-- Preview and start both use this calculation. Clipped zones are single
+-- counterclockwise WGS84 rings with longitudes in [-180,180]. A ring across
+-- the antimeridian jumps between signs, so cast to geography or unwrap it
+-- around the centre before planar work.
+create function game.zone_schedule(p_settings jsonb)
+returns table (round_index integer, radius_m numeric, clipped_zone gis.geometry, min_break_seconds integer,
+  break_seconds integer, starts_offset_s integer, ends_offset_s integer)
+language plpgsql immutable set search_path = '' as $$
+declare
+  settings constant jsonb := game.normalize_settings(p_settings);
+  origin constant gis.geometry := gis.st_point(0, 0);
+  park gis.geometry;
+  zone gis.geometry;
+  zones gis.geometry[] := '{}';
+  previous_area float8 := 'Infinity';
+  step record;
+begin
+  if settings is null then return; end if;
+  if settings -> 'parkOutline' <> 'null' then
+    park := game.local_outline(settings);
+    -- Every scheduled radius already covers this central disk.
+    if park is null or gis.st_distance(origin, gis.st_boundary(park))
+      < greatest(50, 2 * (settings ->> 'catchM')::integer) - 0.001 then return; end if;
+    for step in select t.round_index, t.radius_m from game.round_timing(settings) t loop
+      -- A later circle around the whole park cannot have shrunk the area.
+      if step.round_index > 1 and gis.st_maxdistance(park, origin) <= step.radius_m then return; end if;
+      -- 128 segments stay inside the true circle by at most 0.91 m at 3 km.
+      zone := gis.st_collectionextract(
+        gis.st_intersection(park, gis.st_buffer(origin, step.radius_m, 32)), 3);
+      if gis.st_numgeometries(zone) <> 1 or gis.st_area(zone) >= previous_area then return; end if;
+      previous_area := gis.st_area(zone);
+      zones := array_append(zones, game.from_local(
+        gis.st_forcepolygonccw(gis.st_geometryn(zone, 1)), settings -> 'center'));
+    end loop;
+  end if;
+  return query select t.round_index, t.radius_m, zones[t.round_index], t.min_break_seconds,
+    t.break_seconds, t.starts_offset_s, t.ends_offset_s from game.round_timing(settings) t;
+exception when internal_error or data_exception then return; -- Unusable geometry
+end $$;
+
 set role postgres;
 revoke create on schema game, api from homierun_engine;
