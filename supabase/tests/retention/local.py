@@ -433,6 +433,13 @@ def check_admission(key, guests):
     expect(state(lobbies[loser]) == "waiting 10", "The refused lobby changed")
     expect(start(winner)["snapshot"]["matchId"] == replies[winner]["snapshot"]["matchId"], "The winner's retry failed while full")
 
+    # The switch gives up instead of waiting without end, and changes nothing.
+    with Open(base.DB, "select 'held' from pg_advisory_xact_lock(1730, 0);"):
+        began = time.monotonic()
+        refused = subprocess.run(base.DB, input="select game.set_admission(false, 7);", text=True, capture_output=True, timeout=30)
+        expect(refused.returncode and "lock timeout" in refused.stderr and 4 < time.monotonic() - began < 9, "The switch did not give up")
+    expect(one("a from game.admission a") == "(t,t,1)", "A refused switch changed the limit")
+
     # A start already in the queue beats the switch. A later one does not.
     query("select game.set_admission(true, 2);")
     race = Background()
@@ -573,7 +580,7 @@ def main():
         check_backlog()
         print("PASS: one run clears 200,000 expired receipts and health reports them")
         check_admission(key, guests)
-        print("PASS: two starts for one slot, retries while full and closed, the switch against a start in both orders")
+        print("PASS: two starts for one slot, retries while full and closed, a switch that cannot get the lock, the switch against a start in both orders")
         check_guests(key, guests)
         print("PASS: guest cleanup against a join in both orders, deleted tokens refused, a refreshed session kept")
     finally:

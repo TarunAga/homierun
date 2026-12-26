@@ -264,9 +264,11 @@ create trigger check_admission before insert on game.matches for each row
 
 -- Takes the same lock as a start, so once this commits no start that saw the
 -- old values can still succeed. Null keeps a value. Running matches continue.
+-- Run it as one statement on its own. Inside an open transaction it would keep
+-- the lock and hold up every start until that ends.
 create function game.set_admission(p_open boolean default null, p_max_live integer default null)
 returns table (is_open boolean, max_live integer)
-language plpgsql set search_path = '' as $$
+language plpgsql set search_path = '' set lock_timeout = '5s' as $$
 begin
   perform pg_advisory_xact_lock(1730, 0);
   return query update game.admission a set is_open = coalesce(p_open, a.is_open),
