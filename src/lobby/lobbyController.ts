@@ -1,0 +1,246 @@
+import type { Fix, RpcResponse, Settings, Snapshot, Transport } from '../contracts'
+import type { WatchOptions } from '../transport'
+import { createCommandRunner, type Outcome } from './commands'
+import { screenPath, type Navigate } from './entry'
+import { createInvite, type Invite, type InviteStore } from './invite'
+import { rosterNews, type Waiting } from './lobbyModel'
+import { errorText, failureText, type Situation } from './messages'
+
+export interface LobbyWatch {
+  stop(): void
+  refresh(): unknown
+  offerFix(fix: Fix): void
+  discardFixes(): void
+}
+export type WatchLobby = (options: WatchOptions) => LobbyWatch
+
+export interface LobbyState {
+  snapshot: Waiting | null
+  /** Set once the lobby can no longer be used from this screen. */
+  ended: 'not-member' | 'cancelled' | 'left' | null
+  connection: 'connecting' | 'online' | 'offline' | 'session'
+  notice: string
+  news: string
+  busy: string | null
+  cooldownUntil: number
+  invite: Invite | null
+  /** Sharing stopped on this phone but the server has not confirmed it. */
+  stopUnsent: boolean
+}
+
+interface Options {
+  lobbyId: string
+  transport: Transport
+  watchLobby: WatchLobby
+  invites: InviteStore
+  navigate: Navigate
+  nowMs?: () => number
+  makeInvite?: () => Invite
+}
+
+export function createLobbyController({
+  lobbyId, transport, watchLobby, invites, navigate, nowMs = Date.now, makeInvite = createInvite,
+}: Options) {
+  const runner = createCommandRunner(transport)
+  const listeners = new Set<() => void>()
+  let watch: LobbyWatch | undefined
+  let leaving = false
+  let moved = false
+  let state: LobbyState = {
+    snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
+    busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false,
+  }
+
+  function set(change: Partial<LobbyState>) {
+    state = { ...state, ...change }
+    listeners.forEach(listener => listener())
+  }
+
+  function dropInvite() {
+    invites.clear(lobbyId)
+    if (state.invite) set({ invite: null })
+  }
+
+  function end(ended: NonNullable<LobbyState['ended']>) {
+    dropInvite()
+    watch?.stop()
+    set({ ended, notice: '', busy: null })
+  }
+
+  function apply(snapshot: Snapshot) {
+    if (state.ended || moved || (state.snapshot && snapshot.revision < state.snapshot.revision)) return
+    if (snapshot.phase === 'cancelled') return end('cancelled')
+    if (snapshot.phase !== 'waiting') {
+      moved = true
+      dropInvite()
+      watch?.stop()
+      navigate(screenPath(snapshot), { replace: true })
+      return
+    }
+    // Only the current leader may redisplay the invite.
+    if (snapshot.leaderSeatId !== snapshot.selfSeatId) dropInvite()
+    const news = rosterNews(state.snapshot, snapshot)
+    set({ snapshot, connection: 'online', ...(news ? { news } : {}) })
+  }
+
+  function onReply(reply: RpcResponse) {
+    if (state.ended) return
+    if (reply.ok) {
+      if (state.connection !== 'online') set({ connection: 'online', notice: '' })
+      if (reply.snapshot) apply(reply.snapshot)
+    } else if (reply.code === 'NOT_MEMBER' || reply.code === 'FORBIDDEN') {
+      if (!leaving) end('not-member')
+    } else if (reply.code !== 'STALE_VERSION' && reply.code !== 'PHASE_CHANGED') {
+      // The watch refetches stale state by itself and honors retryAfterMs.
+      set({ notice: errorText(reply.code, 'lobby', reply.retryAfterMs) })
+    }
+  }
+
+  function connect() {
+    watch = watchLobby({
+      lobbyId, onReply,
+      onError(error) {
+        set({ connection: error.code === 'SESSION' ? 'session' : 'offline' })
+      },
+    })
+  }
+
+  /** Returns true when the server accepted the command. */
+  function settle(outcome: Outcome<'manage_lobby_v1' | 'set_ready_v1' | 'start_match_v1' | 'stop_tracking_v1'>,
+    situation: Situation) {
+    const { reply, failure } = outcome
+    if (failure) {
+      set({ notice: failureText(failure) })
+      if (failure === 'SUPERSEDED') watch?.discardFixes()
+      return false
+    }
+    if (!reply.ok) {
+      set({
+        notice: errorText(reply.code, situation, reply.retryAfterMs),
+        cooldownUntil: reply.retryAfterMs === undefined ? state.cooldownUntil : nowMs() + reply.retryAfterMs,
+      })
+      // Fetch the whole lobby again rather than trusting what is on screen.
+      if (['STALE_VERSION', 'PHASE_CHANGED', 'NOT_MEMBER', 'FORBIDDEN', 'NOT_READY'].includes(reply.code)) {
+        watch?.discardFixes()
+      }
+      return false
+    }
+    set({ notice: '' })
+    if (reply.snapshot) apply(reply.snapshot)
+    if (!moved && !state.ended) void watch?.refresh()
+    return true
+  }
+
+  async function command(label: string, work: () => Promise<boolean>) {
+    if (state.busy || state.ended || !state.snapshot) return false
+    if (nowMs() < state.cooldownUntil) return false
+    set({ busy: label, notice: '' })
+    try {
+      return await work()
+    } finally {
+      if (state.busy === label) set({ busy: null })
+    }
+  }
+
+  const base = () => ({ lobbyId, settingsVersion: state.snapshot!.settingsVersion })
+
+  return {
+    getState: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    connect,
+    disconnect() {
+      watch?.stop()
+      watch = undefined
+    },
+    offerFix(fix: Fix) {
+      // Preflight fixes leave the phone only while this player is ready.
+      const { snapshot } = state
+      if (snapshot?.roster.some(member => member.seatId === snapshot.selfSeatId && member.ready)) watch?.offerFix(fix)
+    },
+    ready: (fix: Fix) => command('ready', async () => {
+      const input = base()
+      return settle(await runner.run(String(input.settingsVersion), 'set_ready_v1',
+        () => ({ ...input, ready: true as const, fix })), 'ready')
+    }),
+    unready: () => command('unready', async () => {
+      runner.forget('set_ready_v1')
+      const input = base()
+      return settle(await runner.run('off:' + input.settingsVersion, 'set_ready_v1',
+        () => ({ ...input, ready: false as const })), 'ready')
+    }),
+    /** Never blocked by another command or a cooldown. */
+    async stopSharing() {
+      runner.forget('set_ready_v1')
+      watch?.discardFixes()
+      set({ stopUnsent: false, notice: '' })
+      const outcome = await runner.run('', 'stop_tracking_v1', () => ({ lobbyId }))
+      const sent = settle(outcome, 'lobby')
+      set({ stopUnsent: !sent })
+      return sent
+    },
+    replaceSettings: (settings: Settings, settingsVersion: number) => command('settings', async () =>
+      settle(await runner.run(JSON.stringify([settingsVersion, settings]), 'manage_lobby_v1',
+        () => ({ lobbyId, settingsVersion, action: 'replace_settings' as const, settings })), 'lobby')),
+    rotateInvite: () => command('rotate', async () => {
+      const input = base()
+      for (let attempt = 1; ; attempt++) {
+        const outcome = await runner.run('rotate:' + input.settingsVersion, 'manage_lobby_v1',
+          () => ({ ...input, action: 'rotate_invite' as const, ...makeInvite() }))
+        const code = outcome.reply && !outcome.reply.ok ? outcome.reply.code : undefined
+        if ((code === 'REQUEST_CONFLICT' || code === 'INVITE_UNAVAILABLE') && attempt < 3) continue
+        const accepted = settle(outcome, 'lobby')
+        const sent = outcome.request.input
+        if (accepted && sent.action === 'rotate_invite') {
+          invites.save(lobbyId, sent)
+          set({ invite: invites.load(lobbyId) ?? { inviteToken: sent.inviteToken, joinCode: sent.joinCode } })
+        } else if (outcome.failure) {
+          // The old invite may already be revoked.
+          dropInvite()
+        }
+        return accepted
+      }
+    }),
+    removeMember: (targetSeatId: string) => command('remove', async () => {
+      const input = base()
+      const accepted = settle(await runner.run(`remove:${targetSeatId}:${input.settingsVersion}`, 'manage_lobby_v1',
+        () => ({ ...input, action: 'remove_member' as const, targetSeatId })), 'lobby')
+      if (accepted) dropInvite()
+      return accepted
+    }),
+    transferLeader: (targetSeatId: string) => command('transfer', async () => {
+      const input = base()
+      const accepted = settle(await runner.run(`transfer:${targetSeatId}:${input.settingsVersion}`, 'manage_lobby_v1',
+        () => ({ ...input, action: 'transfer_leader' as const, targetSeatId })), 'lobby')
+      if (accepted) dropInvite()
+      return accepted
+    }),
+    cancel: () => command('cancel', async () => {
+      const input = base()
+      leaving = true
+      const outcome = await runner.run('cancel:' + input.settingsVersion, 'manage_lobby_v1',
+        () => ({ ...input, action: 'cancel' as const }))
+      leaving = false
+      const accepted = settle(outcome, 'lobby')
+      if (accepted && !state.ended) end('cancelled')
+      return accepted
+    }),
+    leave: () => command('leave', async () => {
+      const input = base()
+      leaving = true
+      const outcome = await runner.run('leave:' + input.settingsVersion, 'manage_lobby_v1',
+        () => ({ ...input, action: 'leave' as const }))
+      leaving = false
+      const accepted = settle(outcome, 'lobby')
+      if (accepted) end('left')
+      return accepted
+    }),
+    start: () => command('start', async () => {
+      const input = { ...base(), expectedRevision: state.snapshot!.revision }
+      return settle(await runner.run(JSON.stringify(input), 'start_match_v1', () => input), 'start')
+    }),
+  }
+}
+export type LobbyController = ReturnType<typeof createLobbyController>
