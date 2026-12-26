@@ -10,10 +10,14 @@ const rules = [
   [/eyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, '[token]'],
   [/\bsb_(?:publishable|secret)_[\w-]+/g, '[key]'],
   // "field": "value", also when the JSON sits inside another string.
-  [/((?:access_token|refresh_token|provider_token|apikey|authorization|inviteToken|joinCode|password)\\*["']?\s*[:=]\s*\\*["']?)[^\s"'\\,}]+(?: [^\s"'\\,}]+)?/gi, '$1[private]'],
-  [/\b[0-9a-f]{32}\b/gi, '[invite]'],
+  [/((?:access_?token|refresh_?token|provider_?token|apikey|authorization|inviteToken|joinCode|password)\\*["']?\s*[:=]\s*\\*["']?)[^\s"'\\,}]+(?: [^\s"'\\,}]+)?/gi, '$1[private]'],
+  // Also right after an escape such as %22, whose digits look like part of the invite.
+  [/(%[0-9a-f]{2}|(?<![0-9a-f]))[0-9a-f]{32}(?![0-9a-f])/gi, '$1[invite]'],
+  [/(:\/\/[^\s:/@]+:)[^\s@]+@/g, '$1[private]@'],
   [/\b[A-HJ-NP-Z2-9]{8}\b/g, '[code]'],
   [/((?:lat|lng|latitude|longitude)\\*["']?\s*[:=]\s*\\*["']?)-?\d[\d.e+-]*/gi, '$1[position]'],
+  // A pair with a fraction in it, as in GeoJSON or WKT.
+  [/(\[\s*|\(\s*)(?=[^\])]*\d(?:\.\d|e-))-?\d[\d.e+-]*(?:\s*,\s*|\s+)-?\d[\d.e+-]*/gi, '$1[position]'],
   // Coordinate lists and form fields have no label on their own line.
   [/-?\b\d{1,3}\.\d{4,}(?:e[+-]?\d+)?/gi, '[position]'],
 ]
