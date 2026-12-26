@@ -53,11 +53,16 @@ select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix(), patch)), 'RE
 select is(l.revision, first.revision + 1, 'A retry is not a second change') from first, game.lobbies l where l.id = pg_temp.a();
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix('{}', '7 seconds'))), 'NOT_READY', 'Refuse a reading older than the last');
 
--- A known reading may be sent again but cannot stay fresh longer.
+-- Not ready is a cutoff. A delayed request cannot undo it.
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, null)), 'OK', 'Not ready');
 select ok((m).ready_version is null and (m).ready_fix_at is null, 'Clear readiness') from pg_temp.member(2) m;
-select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'OK', 'Ready again with the same reading') from first;
-select is((m).ready_fix_at, (fix ->> 'capturedAt')::timestamptz, 'Age it from its capture') from first, pg_temp.member(2) m;
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'NOT_READY', 'Refuse the same reading after not ready') from first;
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix())), 'NOT_READY', 'Refuse a newer reading captured before not ready');
+create temporary table ahead on commit drop as select pg_temp.fix('{}', '-0.5 seconds') as fix;
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'OK', 'Ready again with a later capture') from ahead;
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, null)), 'OK', 'Not ready again');
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'NOT_READY', 'Refuse a used reading stamped slightly ahead') from ahead;
+select is((pg_temp.member(2)).ready_version, null, 'Still not ready');
 update game.members set withdrawn_at = clock_timestamp(), ready_version = null, ready_fix_at = null where guest_id = pg_temp.guest(2);
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix())), 'NOT_READY', 'Refuse a reading from before a withdrawal');
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix('{}', '-1 second'))), 'OK', 'Return with a later reading');

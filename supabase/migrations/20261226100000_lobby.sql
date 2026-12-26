@@ -629,10 +629,14 @@ begin
     then perform game.reject('STALE_VERSION'); end if;
 
   if not ready then
-    update game.members set ready_version = null, ready_fix_at = null
+    -- A cutoff, so a delayed ready request cannot undo this one. An accepted
+    -- reading may be stamped up to two seconds ahead.
+    update game.members set ready_version = null, ready_fix_at = null,
+      withdrawn_at = greatest(p_now, capture_watermark)
       where lobby_id = lobby.id and seat_id = p_seat_id;
   else
-    -- Refuse anything older than the last reading or a withdrawal.
+    -- Refuse anything older than the last reading. After not ready or a
+    -- withdrawal, require a later one.
     if not game.preflight_passes(lobby.settings, fix, p_now) or captured < player.capture_watermark
       or captured <= player.withdrawn_at then perform game.reject('NOT_READY'); end if;
     insert into game.seen_fixes(lobby_id, seat_id, fix_id, expires_at)
