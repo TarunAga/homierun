@@ -359,6 +359,35 @@ return case when game.has_keys(p_input, '{requestId,settings}')
     'requestId', game.wire_uuid(p_input -> 'requestId'),
     'settings', game.normalize_settings(p_input -> 'settings'))) end;
 
+create function game.parse_manage(p_input jsonb) returns jsonb
+language plpgsql immutable set search_path = '' as $$
+declare
+  fields text[];
+  extra jsonb := '{}';
+begin
+  case p_input ->> 'action'
+    when 'replace_settings' then
+      fields := '{settings}';
+      extra := jsonb_build_object('settings', game.normalize_settings(p_input -> 'settings'));
+    when 'rotate_invite' then
+      fields := '{inviteToken,joinCode}';
+      extra := jsonb_build_object(
+        'inviteToken', game.wire_text(p_input -> 'inviteToken', '^[0-9a-f]{32}$'),
+        'joinCode', game.wire_text(p_input -> 'joinCode', '^[A-HJ-NP-Z2-9]{8}$'));
+    when 'remove_member', 'transfer_leader' then
+      fields := '{targetSeatId}';
+      extra := jsonb_build_object('targetSeatId', game.wire_uuid(p_input -> 'targetSeatId'));
+    when 'cancel', 'leave' then fields := '{}';
+    else return null;
+  end case;
+  if not game.has_keys(p_input, '{requestId,lobbyId,settingsVersion,action}' || fields) then return null; end if;
+  return game.complete(extra || jsonb_build_object(
+    'requestId', game.wire_uuid(p_input -> 'requestId'),
+    'lobbyId', game.wire_uuid(p_input -> 'lobbyId'),
+    'settingsVersion', game.wire_integer(p_input -> 'settingsVersion', 0, 9007199254740991),
+    'action', p_input -> 'action'));
+end $$;
+
 create function game.parse_command(p_operation text, p_input jsonb) returns jsonb
 language plpgsql immutable set search_path = '' as $$
 begin
@@ -367,7 +396,8 @@ begin
   return case p_operation
     when 'create_lobby_v1' then game.parse_create(p_input)
     when 'join_lobby_v1' then game.parse_join(p_input)
-    when 'preview_zones_v1' then game.parse_preview(p_input) end;
+    when 'preview_zones_v1' then game.parse_preview(p_input)
+    when 'manage_lobby_v1' then game.parse_manage(p_input) end;
 exception when data_exception then return null;
 end $$;
 
@@ -502,7 +532,64 @@ begin
   return game.reply(p_target, seat, p_now);
 end $$;
 
--- An identical retry returns the original lobby as it is now.
+-- The caller holds the lobby lock. Recheck the permission, phase and version
+-- under it. A missing seat means the lobby is unknown or the caller left.
+create function game.manage_lobby(p_command jsonb, p_seat_id uuid, p_now timestamptz) returns jsonb
+language plpgsql set search_path = '' as $$
+declare
+  action constant text := p_command ->> 'action';
+  target constant uuid := p_command ->> 'targetSeatId';
+  lobby game.lobbies;
+  token bytea;
+  code bytea;
+begin
+  if p_seat_id is null then perform game.reject('NOT_MEMBER'); end if;
+  select * into strict lobby from game.lobbies where id = (p_command ->> 'lobbyId')::uuid;
+  -- The leader must transfer or cancel. Everything except leaving is theirs.
+  if (action = 'leave') = (lobby.leader_seat_id = p_seat_id) then perform game.reject('FORBIDDEN'); end if;
+  if lobby.status <> 'waiting' then perform game.reject('PHASE_CHANGED'); end if;
+  if (p_command ->> 'settingsVersion')::bigint <> lobby.settings_version
+    then perform game.reject('STALE_VERSION'); end if;
+  if target = p_seat_id then perform game.reject('INVALID_INPUT'); end if;
+  -- The leader's roster is out of date, so make the browser fetch it again.
+  if target is not null and not exists (
+    select from game.members where lobby_id = lobby.id and seat_id = target)
+    then perform game.reject('STALE_VERSION'); end if;
+
+  case action
+    when 'replace_settings' then
+      if not exists (select from game.zone_schedule(p_command -> 'settings'))
+        then perform game.reject('INVALID_INPUT'); end if;
+      update game.lobbies set settings = p_command -> 'settings', settings_version = settings_version + 1
+        where id = lobby.id;
+      update game.members set ready_version = null, ready_fix_at = null where lobby_id = lobby.id;
+    when 'rotate_invite' then
+      token := game.invite_digest('inviteToken', p_command ->> 'inviteToken');
+      code := game.invite_digest('joinCode', p_command ->> 'joinCode');
+      -- Treat reused material like a collision, so an old link cannot survive.
+      if token = lobby.invite_digest or code = lobby.code_digest
+        then perform game.reject('INVITE_UNAVAILABLE'); end if;
+      update game.lobbies set invite_digest = token, code_digest = code where id = lobby.id;
+    when 'remove_member' then
+      delete from game.members where lobby_id = lobby.id and seat_id = target;
+      update game.lobbies set invite_digest = null, code_digest = null where id = lobby.id;
+    when 'transfer_leader' then
+      update game.lobbies set leader_seat_id = target, invite_digest = null, code_digest = null
+        where id = lobby.id;
+    when 'leave' then
+      delete from game.members where lobby_id = lobby.id and seat_id = p_seat_id;
+    when 'cancel' then
+      perform game.close_lobby(lobby.id, p_now, 'LEADER_CANCELLED');
+  end case;
+  perform game.bind_request('manage_lobby_v1', p_command, lobby.id);
+  -- Invites are not part of a snapshot. No effect once cancelled.
+  perform game.touch_lobby(lobby.id, p_seat_id, p_now, action <> 'rotate_invite');
+  if action in ('leave', 'cancel') then return game.receipt(p_now); end if;
+  return game.reply(lobby.id, p_seat_id, p_now);
+end $$;
+
+-- An identical retry returns the original lobby as it is now. Only the guest
+-- who left or cancelled can reach that claim, and gets the same bare receipt.
 create function game.replay(p_operation text, p_command jsonb) returns jsonb
 language plpgsql set search_path = '' as $$
 declare
@@ -510,6 +597,7 @@ declare
   seat uuid;
   ts timestamptz;
 begin
+  if p_command ->> 'action' in ('leave', 'cancel') then return game.receipt(clock_timestamp()); end if;
   select k.lobby_id into bound from game.request_keys k where k.guest_id = game.actor()
     and k.operation = p_operation and k.request_id = (p_command ->> 'requestId')::uuid;
   select m.seat_id, m.locked_at into seat, ts from game.lock_member(bound) m;
@@ -524,6 +612,7 @@ declare
   retry_ms integer;
   held uuid;
   target uuid;
+  seat uuid;
   ts timestamptz;
   claimed text;
   broken text;
@@ -535,13 +624,19 @@ begin
   if retry_ms > 0 then return game.failure('RATE_LIMITED', retry_ms); end if;
   if p_operation = 'preview_zones_v1' then return game.preview_zones(command -> 'settings'); end if;
 
-  -- Serialize by guest first. Lock the current lobby and the invited one in a
-  -- fixed order, since two guests could be moving in opposite directions.
-  perform game.lock_guest();
-  select lobby_id into held from game.members where guest_id = game.actor() and participating;
-  if p_operation = 'join_lobby_v1' then target := game.resolve_invite(command); end if;
-  perform 1 from game.lobbies where id in (held, target) order by id for update;
-  ts := clock_timestamp();
+  if p_operation in ('create_lobby_v1', 'join_lobby_v1') then
+    -- Serialize by guest first. Lock the current lobby and the invited one in
+    -- a fixed order, since two guests could be moving in opposite directions.
+    perform game.lock_guest();
+    select lobby_id into held from game.members where guest_id = game.actor() and participating;
+    if p_operation = 'join_lobby_v1' then target := game.resolve_invite(command); end if;
+    perform 1 from game.lobbies where id in (held, target) order by id for update;
+    ts := clock_timestamp();
+  else
+    -- Checks membership before waiting for the lobby and again afterwards.
+    select m.seat_id, m.locked_at into seat, ts from game.lock_member((command ->> 'lobbyId')::uuid) m;
+    if found then held := command ->> 'lobbyId'; end if;
+  end if;
   if held is not null then perform game.settle_due(held, ts); end if;
 
   -- A rejection rolls back this block with its claim. Everything above stays.
@@ -552,7 +647,8 @@ begin
     if claimed = 'replay' then return game.replay(p_operation, command); end if;
     return case p_operation
       when 'create_lobby_v1' then game.create_lobby(command, ts)
-      when 'join_lobby_v1' then game.join_lobby(command, target, ts) end;
+      when 'join_lobby_v1' then game.join_lobby(command, target, ts)
+      when 'manage_lobby_v1' then game.manage_lobby(command, seat, ts) end;
   exception
     when sqlstate 'HR001' then return game.failure(sqlerrm);
     when unique_violation then
@@ -588,11 +684,16 @@ create function game.preview_zones_v1(input jsonb) returns jsonb language sql se
   set search_path = '' return game.run_command('preview_zones_v1', input);
 create function api.preview_zones_v1(input jsonb) returns jsonb language sql security invoker
   set search_path = '' return game.preview_zones_v1(input);
+create function game.manage_lobby_v1(input jsonb) returns jsonb language sql security definer
+  set search_path = '' return game.run_command('manage_lobby_v1', input);
+create function api.manage_lobby_v1(input jsonb) returns jsonb language sql security invoker
+  set search_path = '' return game.manage_lobby_v1(input);
 
 set role postgres;
 revoke create on schema game, api from homierun_engine;
 grant execute on function
   game.create_lobby_v1(jsonb), api.create_lobby_v1(jsonb),
   game.join_lobby_v1(jsonb), api.join_lobby_v1(jsonb),
-  game.preview_zones_v1(jsonb), api.preview_zones_v1(jsonb)
+  game.preview_zones_v1(jsonb), api.preview_zones_v1(jsonb),
+  game.manage_lobby_v1(jsonb), api.manage_lobby_v1(jsonb)
 to authenticated;

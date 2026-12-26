@@ -76,3 +76,37 @@ create function pg_temp.lobby_state() returns text language sql as $$
     (select jsonb_agg(m order by m.seat_id) from game.members m),
     (select jsonb_agg(k order by k.request_id) from game.request_keys k),
     (select jsonb_agg(f order by f.fix_id) from game.seen_fixes f))) $$;
+
+-- A lobby led by the first guest, with the others joined in order.
+create function pg_temp.lobby(p_invite integer, variadic p_guests integer[]) returns uuid language plpgsql as $$
+declare
+  reply jsonb := pg_temp.rpc(p_guests[1], 'create_lobby_v1', pg_temp.create_input('Guest ' || p_guests[1], p_invite));
+begin
+  for i in 2..array_length(p_guests, 1) loop
+    perform pg_temp.rpc(p_guests[i], 'join_lobby_v1', pg_temp.join_input('Guest ' || p_guests[i], p_invite));
+  end loop;
+  return (reply #>> '{snapshot,lobbyId}')::uuid;
+end $$;
+create function pg_temp.seat(p_lobby uuid, p_guest integer) returns uuid language sql as
+  $$ select seat_id from game.members where lobby_id = p_lobby and guest_id = pg_temp.guest(p_guest) $$;
+create function pg_temp.manage(p_lobby uuid, p_guest integer, p_action text, p_patch jsonb default '{}')
+returns jsonb language sql as $$
+  select pg_temp.rpc(p_guest, 'manage_lobby_v1', jsonb_build_object('requestId', gen_random_uuid(), 'lobbyId', p_lobby,
+    'settingsVersion', coalesce((select settings_version from game.lobbies where id = p_lobby), 1), 'action', p_action) || p_patch) $$;
+
+-- Move a lobby into play with a schedule that starts now.
+create function pg_temp.start(p_lobby uuid) returns void language plpgsql as $$
+declare
+  match_id constant uuid := gen_random_uuid();
+  ts constant timestamptz := clock_timestamp();
+begin
+  update game.lobbies set status = 'playing', invite_digest = null, code_digest = null where id = p_lobby;
+  insert into game.matches(id, lobby_id, ruleset_version, center, anchor_at, phase, deadline)
+    values (match_id, p_lobby, 'v1', gis.st_point(0, 0, 4326)::gis.geography, ts, 'dispersal', ts + interval '30 seconds');
+  insert into game.rounds select match_id, round_index, ts + make_interval(secs => starts_offset_s),
+    ts + make_interval(secs => ends_offset_s), radius_m, clipped_zone, break_seconds
+    from game.lobbies l, game.zone_schedule(l.settings) where l.id = p_lobby;
+  insert into game.assignments select match_id, p_lobby, seat_id,
+    case when seat_id = leader_seat_id then 'tagger' else 'hider' end
+    from game.members join game.lobbies l on l.id = lobby_id where lobby_id = p_lobby;
+end $$;
