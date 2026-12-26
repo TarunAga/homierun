@@ -5,11 +5,14 @@ import { GameLedger } from './ledger'
 import type { Group, RequestRecord } from './metrics'
 import { createWire, Phone, ServerClock, type World } from './phone'
 import { describe as summary, modes, readOptions } from './run'
+import { createSession, type LoadOptions } from './session'
 import { Refusal } from './target'
 
-// The runner swaps the browser session in the same way.
+// Stands in for the browser session. Do not import ./session in this factory: it imports the module
+// that is being replaced here, so each would wait for the other for ever.
 vi.mock('../../src/transport/session', async original => ({
-  ...await original<object>(), createSession: (await import('./session')).createSession,
+  ...await original<object>(),
+  createSession: ({ guest }: LoadOptions) => async () => guest.token,
 }))
 
 describe('options', () => {
@@ -98,6 +101,41 @@ describe('a simulated phone', () => {
   it('keeps tokens out of the records', async () => {
     await connect(answer({ ok: false, code: 'PHASE_CHANGED' })).command('sync_v1', () => sync)
     expect(JSON.stringify(records)).not.toContain('secret-token')
+  })
+})
+
+describe('the session of a simulated phone', () => {
+  const hour = 3_600_000
+  function open(lifeLeftMs: number, renew = vi.fn(async (guest: Guest) => {
+    await Promise.resolve() // The server never answers within the same call.
+    guest.token = 'new'
+    guest.expiresAt = Date.now() + hour
+  })) {
+    const guest: Guest = { id: 'g', token: 'old', refreshToken: 'r', expiresAt: Date.now() + lifeLeftMs, lifeMs: hour }
+    const options: LoadOptions = { url: 'http://127.0.0.1', publishableKey: 'k', guest, renew }
+    return { token: createSession(options), renew }
+  }
+
+  it('keeps a fresh token', async () => {
+    const { token, renew } = open(hour)
+    expect(await token()).toBe('old')
+    expect(renew).not.toHaveBeenCalled()
+  })
+  it('renews once in the background after half its life', async () => {
+    const { token, renew } = open(hour / 2 - 1000)
+    expect(await token()).toBe('old')
+    await token()
+    expect(renew).toHaveBeenCalledTimes(1)
+    expect(await token()).toBe('new')
+  })
+  it('renews a refused token once for all waiting requests', async () => {
+    const { token, renew } = open(hour)
+    expect(await Promise.all([token(false, 'old'), token(false, 'old')])).toEqual(['new', 'new'])
+    expect(renew).toHaveBeenCalledTimes(1)
+  })
+  it('reports a failed renewal as a network failure, which the sync loop tries again', async () => {
+    const { token } = open(hour, vi.fn(async () => { throw new Error('down') }))
+    await expect(token(false, 'old')).rejects.toMatchObject({ code: 'NETWORK' })
   })
 })
 
