@@ -24,10 +24,11 @@ alter role homierun_jobs set search_path = '';
 alter role homierun_jobs set lock_timeout = '2s';
 alter role homierun_jobs set statement_timeout = '55s';
 
--- One row, changed by an operator only.
+-- One row, changed by an operator only. It starts closed, so applying this to a
+-- hosted project never admits players. supabase/seed.sql opens local stacks.
 create table game.admission (
   only_row boolean primary key default true check (only_row),
-  is_open boolean not null default true,
+  is_open boolean not null default false,
   max_live integer not null default 1 check (max_live between 1 and 100)
 );
 insert into game.admission default values;

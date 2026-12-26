@@ -2,7 +2,21 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 select no_plan();
-select is(a::text, '(t,t,1)', 'A fresh database admits one match') from game.admission a;
+select is(a::text, '(t,t,1)', 'The local seed opens admission for one match') from game.admission a;
+
+-- Replay what the migration itself recorded, without the seed.
+create function pg_temp.unseeded() returns text language plpgsql as $$
+declare step text; answer text;
+begin
+  drop table game.admission;
+  for step in select s from supabase_migrations.schema_migrations, unnest(statements) with ordinality x(s, n)
+    where version = '20261226130000' and s ~ '(create table|insert into|update|delete from) game\.admission' and s !~ 'create function' order by n
+  loop execute step; end loop;
+  select string_agg(a::text, ' ') into answer from game.admission a;
+  raise exception using errcode = 'HR999', message = answer;
+exception when sqlstate 'HR999' then return sqlerrm;
+end $$;
+select is(pg_temp.unseeded(), '(t,f,1)', 'Migrations alone leave it closed');
 \ir fixtures.psql
 select is(a::text, '(t,1)', 'Set the limit back to one') from game.set_admission(p_max_live => 1) a;
 
