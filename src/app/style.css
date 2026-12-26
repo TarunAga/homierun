@@ -33,6 +33,8 @@ footer { border: 0; border-top: 1px solid var(--line) }
 .message { display: grid; gap: 14px; justify-items: start; padding: 12vh 0 32px }
 .message h1 { font-size: clamp(2rem, 8vw, 3rem); margin: 0 }
 .message p { max-width: 52ch }
+.startup-help { animation: startup-help 0s 4s both }
+@keyframes startup-help { from { visibility: hidden } }
 .message button { flex: none; padding: 12px 20px; min-height: 48px }
 aside { width: min(90%, 1030px); margin: 0 auto; padding-bottom: 32px }
 aside p { max-width: none; font-size: .9rem; overflow-wrap: anywhere }

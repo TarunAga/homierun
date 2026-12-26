@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { snapshots } from '../fixtures/snapshots'
 import { createFakeServer, waitingLobby } from '../lobby-ui/fakeServer'
 
@@ -269,4 +269,61 @@ test('a stop in the lobby holds in the match when the browser blocks storage', a
   await expect(page.getByRole('button', { name: 'Share location again' })).toBeVisible()
   await page.waitForTimeout(1_000)
   expect(await count()).toEqual({ live: 0, started: 1 })
+})
+
+for (const [how, answer] of [
+  ['does not arrive', (route: Route) => route.abort()],
+  ['cannot be parsed', (route: Route) => route.fulfill({ contentType: 'text/javascript', body: 'let a = ;' })],
+] as const) {
+  test(`the page explains itself and hides the invite when the app script ${how}`, async ({ page }) => {
+    const logs: string[] = []
+    page.on('console', message => logs.push(message.text()))
+    const { seen } = await hosted(page)
+    await page.route('**/assets/index-*.js', answer)
+    await page.goto('/join#' + token)
+    await expect(page.getByText('Loading HomieRun…')).toBeVisible()
+    await expect(page.getByText('If you came from an invite, open it again.')).toBeVisible()
+    expect(page.url()).toMatch(/\/join$/)
+    expect(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state])))
+      .not.toContain(token)
+    expect(logs.join()).not.toContain(token)
+    expect(seen.urls.join()).not.toContain(token)
+    expect(seen.refused).toEqual([])
+  })
+}
+
+test('the invite leaves the address bar before the app arrives, and still joins', async ({ page }) => {
+  const { server } = await hosted(page)
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/assets/index-*.js', async route => { await held; await route.fallback() })
+  await page.goto('/join#' + token, { waitUntil: 'commit' })
+  await expect(page).toHaveURL('/join')
+  await expect(page.getByText('Loading HomieRun…')).toBeVisible()
+  // Help appears only when loading takes long.
+  await expect(page.getByText('check your connection and reload')).toBeHidden()
+  release()
+  await expect(page.getByText('Invite link received')).toBeVisible()
+  expect(await page.evaluate(secret => Object.values(window as object).includes(secret), token)).toBe(false)
+  await join(page)
+  await expect(page).toHaveURL('/lobby/' + lobby.lobbyId)
+  expect(server.sent('join_lobby_v1')).toMatchObject([{ inviteToken: token }])
+})
+
+test('an invite still works when only the small first script is missing', async ({ page }) => {
+  await hosted(page)
+  await page.route('**/start.js', route => route.abort())
+  await page.goto('/join#' + token)
+  await expect(page.getByText('Invite link received')).toBeVisible()
+  expect(page.url()).toMatch(/\/join$/)
+})
+
+test('a browser without JavaScript is told what is missing', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false })
+  const page = await context.newPage()
+  await page.goto('/')
+  // Text locators skip noscript.
+  await expect(page.locator('noscript p')).toBeVisible()
+  await expect(page.locator('noscript p')).toHaveText(/HomieRun needs JavaScript/)
+  await context.close()
 })

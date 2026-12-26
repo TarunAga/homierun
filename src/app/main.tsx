@@ -6,6 +6,7 @@ import { unsupportedReason } from './support'
 import './style.css'
 
 // First of all, so the invite never stays in the address bar, the history or a later request.
+// Usually public/start.js has already removed it and kept it in memory for this call.
 captureInvite()
 
 const root = createRoot(document.getElementById('root')!)
