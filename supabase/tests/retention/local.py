@@ -3,7 +3,7 @@
 Usage, from the project root: python supabase/tests/retention/local.py [path/to/supabase]
 Waits for pg_cron to run every job, then removes the schedule while it races
 the same jobs against real guest requests on separate connections. Restores the
-schedule and the admission limit at the end. Takes about two minutes and prints
+schedule and the admission limit at the end. Takes about three minutes and prints
 no secrets or identifiers.
 """
 import importlib.util
@@ -197,6 +197,49 @@ def check_alert():
     expect(warning.returncode == 0 and 'WARNING:  HomieRun health alerts: ["GUESTS_FAILURES"]' in warning.stderr, "No alert reached the log")
     refused = subprocess.run(JOBS, input="select count(*) from game.lobbies;", text=True, capture_output=True, timeout=30)
     expect(refused.returncode and "permission denied" in refused.stderr, "The job role can read a table")
+
+
+# The operator's fallback in handoffs/W10.md, for a host that cannot run jobs as homierun_jobs.
+# A job's own settings end with its role, so each command sets its limits. They apply to every commit.
+FALLBACK = """
+set role homierun_jobs;
+select cron.unschedule(jobname) from cron.job where jobname like 'homierun-%';
+reset role;
+select cron.schedule(name, times, format($job$do $do$ begin
+  perform set_config('lock_timeout', '2s', false), set_config('transaction_timeout', '30s', false);
+  %s;
+end $do$$job$, work)) from (values
+  ('homierun-minute', '* * * * *', 'call game.run_minute()'),
+  ('homierun-guests', '17 * * * *', 'call game.run_guests()'),
+  ('homierun-health', '* * * * *', 'perform game.report_health()')) as jobs(name, times, work);
+"""
+
+
+def check_fallback():
+    lobby = playing(synthetic(3), 600)
+    query(FALLBACK)
+    try:
+        expect(one("string_agg(distinct username, ',') || count(*) from cron.job where jobname like 'homierun-%'") == "postgres3",
+               "The fallback left two copies")
+        query("""insert into cron.job_run_details(jobid, runid, username, command, status, start_time)
+          select 0, -i, who, command, 'succeeded', now() - age from (values
+            (1, 'homierun_jobs', 'call game.run_minute()', interval '4 days'), (2, 'postgres', 'do $$ begin call game.run_guests(); end $$', '4 days'),
+            (3, 'postgres', 'select other_job()', '4 days'), (4, 'postgres', 'call game.run_minute()', '2 days')) as v(i, who, command, age);""")
+        base.reschedule(lobby, -5)
+        since = one("clock_timestamp()")
+        for _ in range(80):
+            if one(f"count(distinct command) from cron.job_run_details where start_time > '{since}' and username = 'postgres' and status = 'succeeded'") == "2":
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("The fallback jobs did not run")
+        expect(state(lobby).startswith("playing 12 "), f"The fallback left {state(lobby)}")
+        expect(one("string_agg((-runid)::text, ',' order by runid desc) from cron.job_run_details where runid < 0") == "3,4",
+               "The purge removed another job's history or kept too much of its own")
+        expect(one(f"count(*) from cron.job_run_details where start_time > '{since}' and status = 'failed'") == "0", "A fallback job failed")
+    finally:
+        query("select cron.unschedule(jobname) from cron.job where jobname like 'homierun-%' and username = 'postgres'; delete from cron.job_run_details where runid < 0;")
+        drop(lobby)
 
 
 def check_sweeps(key, guests):
@@ -514,14 +557,14 @@ def main():
     limits = one("format('%L, %s', is_open, max_live) from game.admission")
     schedule = json.loads(one("""json_agg(json_build_array(jobname, schedule, command) order by jobid)
       from cron.job where username = 'homierun_jobs'"""))
-    names = [entry[0] for entry in schedule]
     try:
         query("select game.set_admission(true, 100);")
         check_cron(key)
         print("PASS: pg_cron ran every job as the job role and cleared due work nobody touched")
         check_alert()
         print("PASS: an alert reaches the log and the job role reads no table")
-        base.run(JOBS, "".join(f"select cron.unschedule('{name}');" for name in names))
+        check_fallback()  # Leaves nothing scheduled
+        print("PASS: the postgres fallback replaces the schedule, runs with its own limits and purges only our history")
         guests = [signup(key) for _ in range(6)]
         check_sweeps(key, guests)
         print("PASS: two sweeps, a sweep against a heartbeat, a match cancel and a lobby cancel, in both orders")

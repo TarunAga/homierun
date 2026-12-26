@@ -407,9 +407,11 @@ begin
     exit when not batch.more or clock_timestamp() > started + interval '15 seconds';
   end loop;
   call game.each_lobby('delete', until, done, failed);
-  -- pg_cron keeps its run history forever. Its policy limits this to our jobs.
+  -- pg_cron keeps its run history forever. Name our own jobs, since its policy
+  -- would not hold back postgres.
   begin
-    delete from cron.job_run_details where start_time < clock_timestamp() - interval '3 days';
+    delete from cron.job_run_details where start_time < clock_timestamp() - interval '3 days'
+      and command ~ '\mgame\.(run_|report_health)';
   exception when others then
     failed := failed + 1;
     raise log 'Purging the run history failed with SQLSTATE %', sqlstate;
