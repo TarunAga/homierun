@@ -8,7 +8,12 @@ export default defineConfig({
   outputDir: '../../test-results/app-ui',
   timeout: 45_000,
   expect: { timeout: 10_000 },
-  use: { baseURL, channel: process.env.PW_CHANNEL || 'chromium', viewport: { width: 390, height: 844 } },
+  use: {
+    baseURL,
+    channel: process.env.PW_CHANNEL || 'chromium',
+    viewport: { width: 390, height: 844 },
+    launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+  },
   webServer: {
     // The production app with synthetic hosted settings. The tests answer every request themselves.
     command: `npx --no-install vite build --outDir ${outDir} --emptyOutDir && `
@@ -17,7 +22,7 @@ export default defineConfig({
     url: baseURL,
     env: {
       VITE_APP_ENV: 'production', VITE_SUPABASE_URL: 'https://project.example.test',
-      VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-key', VITE_TURNSTILE_SITE_KEY: 'synthetic-site', VITE_MAPTILER_KEY: '',
+      VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-key', VITE_TURNSTILE_SITE_KEY: 'synthetic-site', VITE_MAPTILER_KEY: 'synthetic-map',
     },
   },
 })

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
 import { createFakeServer, waitingLobby } from '../lobby-ui/fakeServer'
 
@@ -7,17 +8,31 @@ const session = {
   access_token: 'synthetic-guest', token_type: 'bearer', expires_in: 3600, refresh_token: 'synthetic-refresh',
   expires_at: 4_000_000_000, user: { id: '40000000-0000-4000-8000-000000000001', aud: 'authenticated', is_anonymous: true },
 }
+// The policy the release really sends.
+const policy = /Content-Security-Policy: (.+)/.exec(
+  readFileSync(new URL('../../ops/headers.template', import.meta.url), 'utf8'))![1]!
+  .replaceAll('{SUPABASE_ORIGIN}', 'https://project.example.test')
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
 
 /** Answers for the hosted project and the human check. Anything else outside the app is recorded and blocked. */
 async function hosted(page: Page, { signedIn = false, blocked = false } = {}) {
   const server = createFakeServer(lobby)
-  const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[] }
+  const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[], refused: [] as string[] }
+  page.on('console', message => { if (/Content Security Policy/i.test(message.text())) seen.refused.push(message.text()) })
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
     seen.urls.push(request.url())
-    if (url.hostname === '127.0.0.1') return route.continue()
+    if (url.hostname === '127.0.0.1') {
+      if (request.resourceType() !== 'document') return route.continue()
+      const response = await route.fetch()
+      return route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': policy } })
+    }
+    if (url.hostname === 'api.maptiler.com') {
+      return url.pathname.endsWith('style.json')
+        ? route.fulfill({ json: { version: 8, sources: {}, layers: [] }, headers: cors })
+        : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' })
+    }
     if (url.hostname === 'project.example.test') {
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
       if (url.pathname === '/auth/v1/signup') {
@@ -82,6 +97,7 @@ test('an invite link joins after one human check and leaves no trace of the toke
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Lobby' })).toBeVisible()
   expect(seen.signups).toHaveLength(1)
+  expect(seen.refused).toEqual([])
 })
 
 test('a failed, blocked or cancelled human check explains itself and can be tried again', async ({ page }) => {
@@ -137,6 +153,18 @@ test('a stale match link returns to the lobby', async ({ page }) => {
   await page.goto('/results/' + lobby.lobbyId.toUpperCase())
   await expect(page).toHaveURL('/lobby/' + lobby.lobbyId)
   await expect(page.getByText('Players (3 of 20)')).toBeVisible()
+})
+
+test('the map loads on demand under the release security policy', async ({ page }) => {
+  const { seen } = await hosted(page, { signedIn: true })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  expect(seen.urls.filter(url => /maplibre|maptiler|browser-/.test(url))).toEqual([])
+  await page.goto('/lobby/' + lobby.lobbyId)
+  await expect(page.locator('canvas.maplibregl-canvas')).toBeVisible()
+  await expect(page.getByText('Loading map…')).toHaveCount(0)
+  expect(seen.refused).toEqual([])
+  expect(seen.unexpected).toEqual([])
 })
 
 test('home warns while the phone is offline', async ({ page, context }) => {
