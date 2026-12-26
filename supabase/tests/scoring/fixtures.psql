@@ -1,0 +1,57 @@
+-- Include inside a test transaction with \ir. Builds on the clock fixtures:
+-- lobby k, player i, taggers chosen by make_match, anchor 10:00 UTC, round one
+-- active from second 30 to 330 at 200 m around (0,0). All data is synthetic.
+\ir ../clock/fixtures.psql
+create schema scoring_test;
+grant usage on schema scoring_test to homierun_engine;
+
+create function scoring_test.claims(p_guest uuid) returns void language sql as $$
+  select set_config('request.jwt.claims',
+    jsonb_build_object('sub', p_guest, 'is_anonymous', true)::text, true) $$;
+
+-- Call a public RPC the way PostgREST does, then return to the caller's role.
+create function scoring_test.rpc(p_name text, p_guest uuid, p_input jsonb) returns jsonb language plpgsql as $$
+declare
+  previous text := current_setting('role');
+  reply jsonb;
+begin
+  perform scoring_test.claims(p_guest);
+  perform set_config('role', 'authenticated', true);
+  execute format('select api.%I($1)', p_name) into reply using p_input;
+  perform set_config('role', previous, true);
+  return reply;
+end $$;
+create function scoring_test.uuid(p_kind integer, n integer) returns uuid language sql immutable
+  return format('%s0000000-0000-4000-8000-%s', p_kind, lpad(n::text, 12, '0'))::uuid;
+
+-- Run one command at a chosen match second, after the lock and access check.
+create function scoring_test.act(p_operation text, k integer, i integer, p_seconds numeric, p_input jsonb)
+returns jsonb language plpgsql as $$
+begin
+  perform scoring_test.claims(clock_test.guest(k, i));
+  return game.live_action(p_operation, jsonb_build_object('lobbyId', clock_test.lobby(k)) || p_input,
+    clock_test.seat(k, i), clock_test.at(k, p_seconds));
+end $$;
+create function scoring_test.stop(k integer, i integer, p_seconds numeric, p_request integer) returns jsonb
+language sql as $$ select scoring_test.act('stop_tracking_v1', k, i, p_seconds,
+  jsonb_build_object('requestId', scoring_test.uuid(4, p_request))) $$;
+
+-- A reading p_m metres east of the centre. Distances use the same spheroid.
+create function scoring_test.fix(k integer, p_seconds numeric, p_m float8, p_accuracy float8 default 5,
+  p_id uuid default gen_random_uuid(), p_bearing float8 default 90) returns jsonb language sql volatile
+return (select jsonb_build_object('fixId', p_id, 'lat', gis.st_y(p), 'lng', gis.st_x(p), 'accuracyM', p_accuracy,
+    'capturedAt', game.wire_time(clock_test.at(k, p_seconds)))
+  from (select gis.st_project(gis.st_point(0, 0, 4326)::gis.geography, p_m, radians(p_bearing))::gis.geometry as p) x);
+
+-- Sync at a match second, with an optional reading captured at the same time.
+create function scoring_test.sync(k integer, i integer, p_seconds numeric, p_fix jsonb default null,
+  p_round integer default 1, p_known bigint default null) returns jsonb language sql as $$
+  select scoring_test.act('sync_v1', k, i, p_seconds, jsonb_build_object('requestId', gen_random_uuid(),
+    'knownRevision', p_known, 'roundIndex', p_round)
+    || case when p_fix is null then '{}' else jsonb_build_object('fix', p_fix) end) $$;
+
+create function scoring_test.outcomes(k integer) returns text language sql volatile return (
+  select string_agg(right(o.seat_id::text, 2) || ' ' || o.reason, ', ' order by o.seat_id)
+  from game.outcomes o join game.matches m on m.id = o.match_id where m.lobby_id = clock_test.lobby(k));
+create function scoring_test.revision(k integer) returns bigint language sql volatile
+  return (select revision from game.lobbies where id = clock_test.lobby(k));

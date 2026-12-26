@@ -1,0 +1,197 @@
+-- Include inside a test transaction with \ir. The suffix keeps pg_prove from
+-- running this file as a suite. Everything here disappears on rollback.
+create schema clock_test;
+grant usage on schema clock_test to homierun_engine;
+
+-- Suites start many matches at once. Where W10 is present, lift its limit for
+-- this transaction only.
+do $cap$ begin
+  if to_regclass('game.admission') is not null then
+    update game.admission set is_open = true, max_live = 100;
+  end if;
+end $cap$;
+
+-- Stand in for W05 only where its migration is absent.
+do $stubs$ begin
+  if to_regprocedure('game.failure(text,integer)') is null then
+    create function game.failure(p_code text, p_retry_after_ms integer default null) returns jsonb
+    language sql set search_path = '' return jsonb_strip_nulls(jsonb_build_object(
+      'ok', false, 'code', p_code, 'retryAfterMs', p_retry_after_ms));
+    revoke all on function game.failure(text,integer) from public;
+    grant execute on function game.failure(text,integer) to homierun_engine;
+  end if;
+  if to_regprocedure('game.zone_schedule(jsonb)') is null then
+    create function game.zone_schedule(p_settings jsonb) returns table(round_index integer,
+      radius_m numeric, clipped_zone gis.geometry, min_break_seconds integer, break_seconds integer,
+      starts_offset_s integer, ends_offset_s integer)
+    language plpgsql set search_path = '' as $f$
+    declare
+      total integer := jsonb_array_length(p_settings -> 'roundSeconds');
+      cursor_s integer := (p_settings ->> 'dispersalSeconds')::integer;
+      keep numeric := 1 - (p_settings ->> 'shrinkPct')::numeric / 100;
+      following numeric;
+    begin
+      for i in 1..total loop
+        round_index := i;
+        radius_m := round((p_settings ->> 'startRadiusM')::numeric * keep ^ (i - 1), 3);
+        following := round((p_settings ->> 'startRadiusM')::numeric * keep ^ i, 3);
+        min_break_seconds := case when i = total then 0 else greatest(15, ceil(radius_m - following)) end;
+        break_seconds := case when i = total then 0
+          else coalesce((p_settings -> 'breakSeconds' ->> (i - 1))::integer, min_break_seconds) end;
+        starts_offset_s := cursor_s;
+        ends_offset_s := cursor_s + (p_settings -> 'roundSeconds' ->> (i - 1))::integer;
+        cursor_s := ends_offset_s + break_seconds;
+        -- A rough planar clip near the equator. W05 owns the accurate one.
+        clipped_zone := case when jsonb_typeof(p_settings -> 'parkOutline') = 'object' then
+          gis.st_intersection(gis.st_setsrid(gis.st_geomfromgeojson(p_settings ->> 'parkOutline'), 4326),
+            gis.st_buffer(gis.st_setsrid(gis.st_makepoint((p_settings #>> '{center,lng}')::float8,
+              (p_settings #>> '{center,lat}')::float8), 4326), radius_m / 111320.0)) end;
+        return next;
+      end loop;
+    end $f$;
+    revoke all on function game.zone_schedule(jsonb) from public;
+    grant execute on function game.zone_schedule(jsonb) to homierun_engine;
+  end if;
+  if to_regprocedure('game.ready_to_start(uuid,timestamptz)') is null then
+    create function game.ready_to_start(p_lobby_id uuid, p_now timestamptz) returns boolean
+    language sql set search_path = '' return (
+      select count(*) between 3 and 20 and (l.settings ->> 'taggerCount')::integer < count(*)
+        and bool_and(coalesce(m.ready_version = l.settings_version
+          and m.ready_fix_at >= p_now - interval '10 seconds', false))
+      from game.lobbies l join game.members m on m.lobby_id = l.id
+      where l.id = p_lobby_id group by l.id);
+    revoke all on function game.ready_to_start(uuid,timestamptz) from public;
+    grant execute on function game.ready_to_start(uuid,timestamptz) to homierun_engine;
+  end if;
+end $stubs$;
+
+-- Readable deterministic IDs. Lobby k, player i.
+create function clock_test.lobby(k integer) returns uuid language sql immutable
+  return format('10000000-0000-4000-8000-%s', lpad(k::text, 12, '0'))::uuid;
+create function clock_test.seat(k integer, i integer) returns uuid language sql immutable
+  return format('20000000-0000-4000-8000-%s', lpad((k * 100 + i)::text, 12, '0'))::uuid;
+create function clock_test.guest(k integer, i integer) returns uuid language sql immutable
+  return format('00000000-0000-4000-8000-%s', lpad((k * 100 + i)::text, 12, '0'))::uuid;
+
+create function clock_test.settings(p_changes jsonb default '{}') returns jsonb language sql immutable
+return (
+  with merged as (select '{"center":{"lat":0,"lng":0},"startRadiusM":200,"parkOutline":null,
+    "shrinkPct":15,"catchM":25,"taggerCount":1,"roundSeconds":[300,240,180,120,60],
+    "dispersalSeconds":30}'::jsonb || p_changes as s)
+  select case when s ? 'breakSeconds' then s else s || jsonb_build_object('breakSeconds',
+    (select coalesce(jsonb_agg(null::integer), '[]') from generate_series(2, jsonb_array_length(s -> 'roundSeconds')))) end
+  from merged);
+
+-- A ready waiting lobby. Player 1 leads. Run as postgres for the Auth rows.
+create function clock_test.make_lobby(k integer, p_players integer, p_changes jsonb default '{}')
+returns uuid language plpgsql as $$
+begin
+  insert into auth.users(id, is_anonymous)
+    select clock_test.guest(k, i), true from generate_series(1, p_players) i;
+  insert into game.guest_activity(guest_id)
+    select clock_test.guest(k, i) from generate_series(1, p_players) i;
+  insert into game.lobbies(id, leader_seat_id, settings, revision, invite_digest, code_digest)
+    values (clock_test.lobby(k), clock_test.seat(k, 1), clock_test.settings(p_changes), 10,
+      decode(md5('invite' || k), 'hex'), decode(md5('code' || k), 'hex'));
+  insert into game.members(lobby_id, seat_id, guest_id, nickname, ready_version, ready_fix_at)
+    select clock_test.lobby(k), clock_test.seat(k, i), clock_test.guest(k, i), 'Player ' || i, 1, clock_timestamp()
+    from generate_series(1, p_players) i;
+  return clock_test.lobby(k);
+end $$;
+
+-- A match in dispersal with chosen taggers and a fixed 10:00 UTC anchor.
+-- Mirrors what start_match_v1 persists, without its randomness or real time.
+create function clock_test.make_match(k integer, p_players integer, p_changes jsonb default '{}',
+  p_taggers integer[] default '{2}') returns uuid language plpgsql as $$
+declare
+  lobby uuid := clock_test.make_lobby(k, p_players, p_changes);
+  match uuid := format('30000000-0000-4000-8000-%s', lpad(k::text, 12, '0'))::uuid;
+  anchor timestamptz := '2026-01-01T10:00:00Z';
+  config jsonb := clock_test.settings(p_changes);
+begin
+  insert into game.matches(id, lobby_id, ruleset_version, center, park_outline, anchor_at, phase, deadline)
+    values (match, lobby, 'v1', gis.st_point(0, 0, 4326)::gis.geography,
+      case when jsonb_typeof(config -> 'parkOutline') = 'object' then
+        gis.st_setsrid(gis.st_geomfromgeojson(config ->> 'parkOutline'), 4326) end,
+      anchor, 'dispersal', anchor + make_interval(secs => (config ->> 'dispersalSeconds')::integer));
+  insert into game.rounds(match_id, round_index, starts_at, ends_at, radius_m, clipped_zone, break_seconds)
+    select match, z.round_index, anchor + make_interval(secs => z.starts_offset_s),
+      anchor + make_interval(secs => z.ends_offset_s), z.radius_m, z.clipped_zone, z.break_seconds
+    from game.zone_schedule(config) z;
+  insert into game.assignments(match_id, lobby_id, seat_id, role)
+    select match, lobby, clock_test.seat(k, i), case when i = any(p_taggers) then 'tagger' else 'hider' end
+    from generate_series(1, p_players) i;
+  insert into game.coverage(match_id, seat_id)
+    select match, seat_id from game.assignments where match_id = match union all select match, null;
+  update game.members set ready_version = null, ready_fix_at = null where lobby_id = lobby;
+  update game.lobbies set status = 'playing', invite_digest = null, code_digest = null, revision = 11
+    where id = lobby;
+  return match;
+end $$;
+
+create function clock_test.at(k integer, p_seconds numeric) returns timestamptz language sql stable
+  return (select anchor_at + p_seconds * interval '1 second' from game.matches where lobby_id = clock_test.lobby(k));
+
+-- What W09 will do: record a last accepted receipt p_tail seconds before the
+-- given round ends. Pass a null seat for the combined tagger stream.
+create function clock_test.cover(k integer, p_round integer, p_seat uuid, p_tail numeric) returns void
+language sql as $$
+  update game.coverage c set round_samples = 9, last_qualified_at = r.ends_at - p_tail * interval '1 second'
+  from game.matches m join game.rounds r on r.match_id = m.id
+  where m.lobby_id = clock_test.lobby(k) and r.round_index = p_round
+    and c.match_id = m.id and c.seat_id is not distinct from p_seat $$;
+create function clock_test.cover_all(k integer, p_round integer) returns void language sql as $$
+  update game.coverage c set round_samples = 9, last_qualified_at = r.ends_at - interval '3 seconds'
+  from game.matches m join game.rounds r on r.match_id = m.id
+  where m.lobby_id = clock_test.lobby(k) and r.round_index = p_round and c.match_id = m.id $$;
+
+create function clock_test.eliminate(k integer, i integer, p_round integer, p_reason text default 'caught')
+returns void language sql as $$
+  insert into game.outcomes(match_id, seat_id, round_index, reason, decided_at, tagger_seat_id)
+  select m.id, clock_test.seat(k, i), p_round, p_reason, m.anchor_at + interval '60 seconds',
+    case when p_reason = 'caught' then (select a.seat_id from game.assignments a
+      where a.match_id = m.id and a.role = 'tagger' order by a.seat_id limit 1) end
+  from game.matches m where m.lobby_id = clock_test.lobby(k) $$;
+
+-- One position per seat plus a pending catch and exit, all synthetic.
+create function clock_test.add_evidence(k integer, p_round integer) returns void language sql as $$
+  insert into game.latest_fixes(match_id, round_index, seat_id, fix_id, position, accuracy_m, captured_at, received_at)
+    select a.match_id, p_round, a.seat_id, gen_random_uuid(), gis.st_point(0, 0, 4326)::gis.geography, 5, now(), now()
+    from game.assignments a where a.lobby_id = clock_test.lobby(k);
+  insert into game.pair_evidence(match_id, round_index, tagger_seat_id, hider_seat_id, tagger_fix_id,
+      hider_fix_id, tagger_captured_at, hider_captured_at, expires_at)
+    select t.match_id, p_round, t.seat_id, h.seat_id, gen_random_uuid(), gen_random_uuid(), now(), now(), now()
+    from game.assignments t join game.assignments h on h.match_id = t.match_id
+    where t.lobby_id = clock_test.lobby(k) and t.role = 'tagger' and h.role = 'hider';
+  insert into game.exit_evidence(match_id, round_index, seat_id, fix_id, captured_at, expires_at)
+    select a.match_id, p_round, a.seat_id, gen_random_uuid(), now(), now()
+    from game.assignments a where a.lobby_id = clock_test.lobby(k) and a.role = 'hider' $$;
+create function clock_test.evidence(k integer) returns bigint language sql volatile return (
+  select (select count(*) from game.latest_fixes f where f.match_id = m.id)
+    + (select count(*) from game.pair_evidence p where p.match_id = m.id)
+    + (select count(*) from game.exit_evidence e where e.match_id = m.id)
+  from game.matches m where m.lobby_id = clock_test.lobby(k));
+
+create function clock_test.view(k integer, i integer) returns jsonb language sql
+  return game.snapshot(clock_test.lobby(k), clock_test.seat(k, i));
+-- Volatile, so one statement can advance the clock and then read the result.
+create function clock_test.phase(k integer) returns text language sql volatile return (
+  select concat_ws(' ', phase, round_index, to_char(deadline - anchor_at, 'HH24:MI:SS'))
+  from game.matches where lobby_id = clock_test.lobby(k));
+
+-- Call the public RPC the way PostgREST does, then return to the caller's role.
+create function clock_test.start(p_guest uuid, p_input jsonb) returns jsonb language plpgsql as $$
+declare
+  previous text := current_setting('role');
+  reply jsonb;
+begin
+  perform set_config('request.jwt.claims', jsonb_build_object('sub', p_guest, 'is_anonymous', true)::text, true);
+  perform set_config('role', 'authenticated', true);
+  execute 'select api.start_match_v1($1)' into reply using p_input;
+  perform set_config('role', previous, true);
+  return reply;
+end $$;
+create function clock_test.command(k integer, p_request integer, p_changes jsonb default '{}') returns jsonb
+language sql immutable return jsonb_build_object(
+  'requestId', format('40000000-0000-4000-8000-%s', lpad(p_request::text, 12, '0')),
+  'lobbyId', clock_test.lobby(k), 'settingsVersion', 1, 'expectedRevision', 10) || p_changes;

@@ -33,7 +33,8 @@ export interface MapView {
 export interface GamePorts {
   transport: Transport
   location: LocationProvider
-  wakeLock: WakeLock
+  /** Null when the browser has no screen wake lock. */
+  wakeLock: WakeLock | null
   mountMap(element: HTMLElement): MapView
   nowMs(): number
 }

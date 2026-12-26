@@ -1,0 +1,8 @@
+[
+  { "text": "/diagnostics/location", "source": "src/app/routes.tsx" },
+  { "text": "Location field diagnostics", "source": "src/location/LocationDiagnostics.tsx" },
+  { "text": "Game preview", "source": "src/app/Preview.tsx" },
+  { "text": "Explore the rounds", "source": "src/app/routes.tsx" },
+  { "text": "7ebdaeae-60e6-42dc-bb8b-44832c04b309", "source": "tests/fixtures/snapshots.ts" },
+  { "text": "Unsupported fixture command", "source": "tests/fixtures/transport.ts" }
+]
