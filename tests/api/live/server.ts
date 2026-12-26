@@ -12,11 +12,11 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(url) || !key) {
   throw new Error('Set a local VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local. Hosted targets are refused.')
 }
 
-// When a test fails, print the seed and what the server knows about this file's lobbies.
-const created = new Set<string>()
+// When a test fails, print the seed and what the server knows about its lobbies and those the whole file shares.
+const created = new Map<string, string | undefined>()
 afterEach(({ task }) => {
   if (task.result?.state !== 'fail') return
-  for (const lobbyId of created) console.error(`Seed ${seed}. Observed on the server: ${describeLobby(lobbyId)}`)
+  for (const [lobbyId, test] of created) if (!test || test === expect.getState().currentTestName) console.error(`Seed ${seed}. Observed on the server: ${describeLobby(lobbyId)}`)
 })
 
 export type Input = Record<string, unknown>
@@ -106,7 +106,7 @@ export async function newLobby(players: Guest[], changes: Partial<typeof setting
   const invite = newInvite()
   const { snapshot } = await leader.ok('create_lobby_v1', { name: leader.name, settings: { ...settings, ...changes }, ...invite })
   const { lobbyId } = snapshot!
-  created.add(lobbyId)
+  created.set(lobbyId, expect.getState().currentTestName)
   await Promise.all(others.map(player => player.ok('join_lobby_v1', { name: player.name, joinCode: invite.joinCode })))
   for (const player of players) player.lobbyId = lobbyId
   return { lobbyId, invite }
