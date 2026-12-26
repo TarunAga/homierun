@@ -62,7 +62,19 @@ The live suite plays complete games with separate guests and controlled location
 npx playwright test --config tests/e2e/live/playwright.config.ts
 ```
 
-Set `LIVE_SCREENSHOTS` to a folder to keep pictures of each screen. The load command refuses all targets until W13 provides the isolated runner.
+Set `LIVE_SCREENSHOTS` to a folder to keep pictures of each screen.
+
+## Load test
+
+The load test plays many games at once with simulated phones that run the app's own sync code. It accepts only this checkout's local stack, or a staging project that you name in the shell ([how](handoffs/W13.md#run-against-staging-later)). It always refuses production. It raises the local match limit while it runs, then restores it and removes its guests.
+
+```sh
+npm run test:load -- smoke   # 12 phones, about 2 minutes
+npm run test:load -- trial   # 100 phones, about 3 minutes, 2.5 GB of free memory
+npm run test:load -- full    # T12: 1 and then 5 full lobbies, about 45 minutes on a quiet computer
+```
+
+Results go to `test-results/load/`, as JSON and as a short summary. The command succeeds only if every [budget](plan.md#capacity-and-observability) is met. `smoke` and `trial` prove that the test works and never count as T12.
 
 ## Local database
 
