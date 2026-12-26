@@ -585,6 +585,44 @@ describe('elimination after the reveal', () => {
   })
 })
 
+describe('a slow sound request', () => {
+  async function pending(change: (app: Awaited<ReturnType<typeof live>>) => unknown) {
+    const app = await live(undefined, snapshots.active)
+    let allow = () => {}
+    app.output.enableSound.mockImplementationOnce(() => new Promise<boolean>(resolve => {
+      allow = () => resolve(true)
+    }))
+    const request = app.controller.setSound(true)
+    await change(app)
+    // Elimination has its own final cue. Only the late confirmation beep is wrong.
+    app.output.beep.mockClear()
+    allow()
+    await request
+    return app
+  }
+
+  it.each([
+    ['Stop sharing', app => app.controller.stopSharing()],
+    ['elimination', app => app.receive({ ...snapshots.active, eligible: false })],
+    ['turning sound off', app => app.controller.setSound(false)],
+    ['leaving the screen', app => app.controller.destroy()],
+  ] as [string, (app: Awaited<ReturnType<typeof live>>) => unknown][])(
+    'is discarded after %s', async (_name, change) => {
+      const app = await pending(change)
+      expect(app.controller.getState().sound).toBe('off')
+      expect(app.output.beep).not.toHaveBeenCalled()
+    })
+
+  it('lets only the newest request report a result', async () => {
+    const app = await pending(async ({ controller }) => {
+      await controller.setSound(false)
+      await controller.setSound(true)
+    })
+    expect(app.controller.getState().sound).toBe('on')
+    expect(app.output.beep).not.toHaveBeenCalled()
+  })
+})
+
 describe('unavailable games', () => {
   it('stops sharing when membership is gone and shows readable finished results', async () => {
     const app = await live()

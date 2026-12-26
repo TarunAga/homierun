@@ -129,6 +129,8 @@ export function createMatchController({
   if (state.stopped !== 'no') renewStop()
   let resumed = false
   let hiddenAt: number | null = null
+  // Changes whenever sound is switched, so a slow answer to an older tap can be ignored.
+  let soundRequest = 0
   let revealShown = false
   let revealSeen = read(revealKey)
   let lastKey: string | null = null
@@ -173,12 +175,14 @@ export function createMatchController({
 
   /** No further cues. One that is already playing may finish. */
   function mute() {
+    soundRequest++
     cues.set({ sound: false, vibration: false })
     update({ sound: 'off', vibration: false })
   }
 
   /** Cuts off cues at once. */
   function silence() {
+    soundRequest++
     cues.stop()
     update({ sound: 'off', vibration: false })
   }
@@ -471,6 +475,7 @@ export function createMatchController({
     retryWakeLock() { wake?.retry() },
     retryConnection() { void watch?.refresh() },
     async setSound(on: boolean) {
+      const request = ++soundRequest
       if (!on) {
         cues.set({ sound: false })
         cueOutput.disableSound()
@@ -479,7 +484,7 @@ export function createMatchController({
       }
       cues.set({ sound: true })
       const playing = await cueOutput.enableSound()
-      if (destroyed) return
+      if (destroyed || request !== soundRequest) return
       if (playing) cueOutput.beep(1)
       update({ sound: playing ? 'on' : 'blocked' })
     },
