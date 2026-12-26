@@ -42,6 +42,8 @@ export function useLocationSession(provider: LocationProvider, onFix?: (fix: Fix
     setNow(Date.now())
     provider.start(reading => {
       setFix(reading)
+      // A reading proves access, even after an earlier denial.
+      setPermission('granted')
       setNow(Date.now())
       listener.current?.(reading)
     }, state => {
