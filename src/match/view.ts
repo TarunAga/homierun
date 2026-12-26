@@ -84,6 +84,27 @@ export function announcement(snapshot: Snapshot) {
   return 'Waiting for the match to start.'
 }
 
+const coverageGapMs = 30_000
+
+/**
+ * Play missed between two server times, counting only rounds where the absence breaks the coverage rule:
+ * a gap over 30 seconds, or a whole round without a reading. Breaks and dispersal never count.
+ */
+export function missedPlayMs(snapshot: LiveSnapshot, from: number, to: number) {
+  // The schedule is frozen at Start, so one deadline places every round.
+  const { rounds } = computeSchedule(snapshot.settings)
+  const current = rounds[(roundNumber(snapshot) ?? 0) - 1]
+  if (!current) return 0
+  const anchor = Date.parse(snapshot.deadline)
+    - 1000 * (snapshot.phase === 'active' ? current.endSeconds : current.startSeconds)
+  return rounds.reduce((total, round) => {
+    const start = anchor + round.startSeconds * 1000
+    const end = anchor + round.endSeconds * 1000
+    const missed = Math.min(to, end) - Math.max(from, start)
+    return missed > coverageGapMs || missed >= end - start ? total + missed : total
+  }, 0)
+}
+
 export type EdgeState = 'unknown' | 'clear' | 'near' | 'uncertain' | 'outside'
 export const nearEdgeM = 15
 
@@ -127,5 +148,8 @@ export const outcomeText = {
   caught: 'Caught', disqualified: 'Left the zone', survived: 'Survived', unverified: 'Unverified (GPS gap)',
 } as const
 
-export const awayText = (seconds: number) =>
-  `GPS was not shared for about ${seconds} seconds while this page was hidden. A gap over 30 seconds in a round counts as lost coverage.`
+export function awayText(seconds: number) {
+  const time = seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`
+  return `GPS was not shared for about ${time} of play while this page was hidden. This phone’s estimate is `
+    + 'that your coverage is lost for this match. The server makes the final decision.'
+}

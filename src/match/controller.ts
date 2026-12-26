@@ -3,7 +3,7 @@ import { TransportError, type WatchOptions } from '../transport'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { createCues, type CueKind, type CueOutput } from './cues'
-import { announcement, edgeInfo, isEligible, isLive, isSealed, phaseKey, secondsLeft } from './view'
+import { announcement, edgeInfo, isEligible, isLive, isSealed, missedPlayMs, phaseKey, secondsLeft } from './view'
 
 export type MatchPorts = Omit<GamePorts, 'wakeLock'> & { wakeLock: WakeLock | null }
 export type WatchLobby = (options: WatchOptions) => {
@@ -34,7 +34,7 @@ export interface MatchState {
   sound: 'off' | 'on' | 'blocked'
   vibration: boolean
   announcement: string
-  /** Seconds the page was last hidden during a round, when long enough to cost coverage. */
+  /** Seconds of play missed while the page was hidden, in rounds where that probably cost coverage. */
   awaySeconds: number | null
 }
 
@@ -50,8 +50,6 @@ interface Options {
   visibility?: Visibility
   createId?: () => string
 }
-
-const coverageGapS = 30
 
 interface StopCommand {
   requestId: string
@@ -118,7 +116,7 @@ export function createMatchController({
   let stop: StopCommand | null = null
   if (state.stopped !== 'no') renewStop()
   let resumed = false
-  let hidden: { at: number, duringRound: boolean } | null = null
+  let hiddenAt: number | null = null
   let lastKey: string | null = null
   const cues = createCues(cueOutput, ports.nowMs)
 
@@ -256,7 +254,7 @@ export function createMatchController({
     const key = phaseKey(snapshot)
     const changed = key !== lastKey
     lastKey = key
-    update({ snapshot, ...(changed ? { announcement: announcement(snapshot), awaySeconds: null } : {}) })
+    update({ snapshot, ...(changed ? { announcement: announcement(snapshot) } : {}) })
     if (changed && previous) {
       // Cue choice depends on phases only, which every player shares.
       if (!isLive(snapshot)) {
@@ -287,13 +285,12 @@ export function createMatchController({
     else if (!state.snapshot) return
     if (stale && visible) {
       stale = false
-      if (hidden) {
-        // Gaps count only inside rounds. This depends on the player's own absence, never on roles.
-        const away = Math.round((ports.nowMs() - hidden.at) / 1000)
-        const counted = hidden.duringRound || state.snapshot?.phase === 'active'
-        if (away > coverageGapS && counted && participating()) update({ awaySeconds: away })
-        hidden = null
+      if (hiddenAt !== null && isLive(state.snapshot) && isEligible(state.snapshot)) {
+        // This depends on the player's own absence, never on roles. Lost coverage lasts all match.
+        const missed = Math.round(missedPlayMs(state.snapshot, hiddenAt, ports.nowMs()) / 1000)
+        if (missed) update({ awaySeconds: (state.awaySeconds ?? 0) + missed })
       }
+      hiddenAt = null
       if (resumed) wake?.confirmResume()
       resumed = false
     }
@@ -377,7 +374,7 @@ export function createMatchController({
     stale = true
     if (next) resumed = true
     else {
-      hidden ??= { at: ports.nowMs(), duringRound: state.snapshot?.phase === 'active' }
+      hiddenAt ??= ports.nowMs()
       if (state.vibration) cueOutput.vibrate([0])
       stopWatching()
     }

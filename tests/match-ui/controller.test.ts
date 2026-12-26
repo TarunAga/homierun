@@ -436,17 +436,50 @@ describe('deadlines, hidden tabs and resume', () => {
     expect(app.controller.getState()).toMatchObject({ wake: 'held', pocket: true })
   })
 
-  it('flags a lost-coverage gap only after more than 30 hidden seconds in a round', async () => {
+  // Hidden from one time after Start to another, in seconds. Round 1 runs 30–330, round 2 360–600,
+  // round 3 626–806.
+  async function hide(app: Awaited<ReturnType<typeof live>>, from: number, to: number, back: Snapshot) {
+    await vi.advanceTimersByTimeAsync(start + from * 1000 - Date.now())
+    await app.visibility('hidden')
+    await vi.advanceTimersByTimeAsync((to - from) * 1000)
+    await app.visibility('visible')
+    await app.receive(back)
+  }
+  const { sealed, intermission, active, dispersal } = snapshots
+  const third = { ...active, roundIndex: 3, revision: 16, deadline: '2026-12-15T10:13:26.000Z',
+    currentZone: { radiusM: 144.5, boundary: null }, nextZone: { radiusM: 122.825, boundary: null } }
+
+  it.each([
+    ['30 s inside a round', 60, 90, sealed, sealed, null],
+    ['31 s inside a round', 60, 91, sealed, sealed, 31],
+    ['a break with a little play on each side', 310, 380, sealed, active, null],
+    ['the end of a round, returning in the break', 290, 340, sealed, intermission, 40],
+    ['dispersal and the first seconds of play', 5, 55, dispersal, sealed, null],
+    ['the break and the start of the next round', 335, 395, intermission, active, 35],
+    ['a whole round', 20, 340, dispersal, intermission, 300],
+    ['parts of several rounds', 230, 660, sealed, third, 100 + 240 + 34],
+  ] as const)('estimates lost coverage for %s', async (_name, from, to, before, after, expected) => {
+    const app = await live(undefined, before)
+    await hide(app, from, to, after)
+    expect(app.controller.getState().awaySeconds).toBe(expected)
+  })
+
+  it('counts a missed 30 s round, which has no reading at all', async () => {
+    const settings = { ...sealed.settings, roundSeconds: [30, 240, 180, 120, 60] }
+    const app = await live(undefined, { ...dispersal, settings })
+    await hide(app, 25, 65, { ...intermission, settings, deadline: '2026-12-15T10:01:30.000Z' })
+    expect(app.controller.getState().awaySeconds).toBe(30)
+  })
+
+  it('keeps the notice for the rest of the match and adds later losses', async () => {
     const app = await live()
-    for (const [seconds, expected] of [[30, null], [31, 31]] as const) {
-      await app.visibility('hidden')
-      await vi.advanceTimersByTimeAsync(seconds * 1000)
-      await app.visibility('visible')
-      await app.receive(snapshots.sealed)
-      expect(app.controller.getState().awaySeconds).toBe(expected)
-    }
-    await app.receive(snapshots.intermission)
-    expect(app.controller.getState().awaySeconds).toBeNull()
+    await hide(app, 60, 105, sealed)
+    await app.receive(intermission)
+    expect(app.controller.getState().awaySeconds).toBe(45)
+    await hide(app, 400, 440, active)
+    expect(app.controller.getState().awaySeconds).toBe(85)
+    await app.receive(third)
+    expect(app.controller.getState().awaySeconds).toBe(85)
   })
 
   it('releases a wake lock that resolves after Pocket Mode exits', async () => {

@@ -268,7 +268,13 @@ test('tells a returning player that a long hidden spell cost GPS coverage', asyn
   await expect(page.getByText('GPS ready.')).toBeVisible()
   await page.evaluate(() => { window.harness.visibility('hidden'); window.harness.advance(45_000) })
   await page.evaluate(() => window.harness.visibility('visible'))
-  await expect(page.getByText(/GPS was not shared for about 45 seconds/)).toBeVisible()
+  const notice = page.getByText(/GPS was not shared for about 45 seconds.*estimate/)
+  await expect(notice).toBeVisible()
+  await page.evaluate(() => window.harness.set('intermission', {}, 25))
+  await expect(page.getByRole('heading', { name: 'Taggers revealed' })).toBeVisible()
+  await expect(notice).toBeVisible()
+  await enter(page)
+  await expect(pocket(page).getByText(/GPS was not shared for about 45 seconds/)).toBeVisible()
 })
 
 test('reports weak, stale and denied GPS and a lost connection', async ({ page }) => {
