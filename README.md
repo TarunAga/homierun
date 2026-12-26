@@ -74,7 +74,7 @@ npm run test:load -- trial   # 100 phones, about 3 minutes, 2.5 GB of free memor
 npm run test:load -- full    # T12: 1 and then 5 full lobbies, about 45 minutes on a quiet computer
 ```
 
-Results go to `test-results/load/`, as JSON and as a short summary. The command succeeds only if every [budget](plan.md#capacity-and-observability) is met. `smoke` and `trial` prove that the test works and never count as T12.
+Results go to `tests/load/results/`, as JSON and as a short summary. The command succeeds only if every [budget](plan.md#capacity-and-observability) is met. `smoke` and `trial` prove that the test works and never count as T12.
 
 ## Local database
 

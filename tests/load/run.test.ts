@@ -1,7 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { snapshots } from '../fixtures/snapshots'
 import type { Check } from './budget'
 import { conclude, configDiffers, provisionalReasons, unmeasured, type Finish } from './conclusion'
+import { attempt, Results } from './files'
 import type { Guest } from './guests'
 import { quietMoment } from './game'
 import { GameLedger } from './ledger'
@@ -198,5 +203,36 @@ describe('what a run may claim', () => {
     })
     expect(text.split('\n')[0]).toBe('# Load run · PROVISIONAL, not a T12 result · provisional')
     for (const part of [...unmeasured, 'supabase/config.toml']) expect(text).toContain(part)
+  })
+})
+
+describe('files of a run', () => {
+  const root = pathToFileURL(mkdtempSync(join(tmpdir(), 'homierun-load-')) + '/')
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+  it('stay out of the folder that Playwright empties', () => {
+    expect(new Results(root).folder.pathname).toMatch(/\/tests\/load\/results\/$/)
+  })
+  it('remember what to tidy up, for the same project only', () => {
+    const files = new Results(root)
+    expect(files.recall('a')).toEqual({})
+    files.remember({ project: 'a', guests: ['g'] })
+    expect(files.recall('a')).toEqual({ project: 'a', guests: ['g'] })
+    expect(files.recall('b')).toEqual({})
+    expect(readdirSync(files.folder)).toEqual(['leftovers.json'])
+    files.forget()
+    expect(files.recall('a')).toEqual({})
+  })
+  it('survive a query that fails after the stage', async () => {
+    const problems: string[] = []
+    const note = (text: string) => { problems.push(text) }
+    expect(await attempt('Health', async () => 1, note)).toBe(1)
+    expect(await attempt('Health', async () => { throw new Error('docker is gone') }, note)).toBeNull()
+    expect(problems).toEqual(['Health could not be read: docker is gone'])
+  })
+  it('do not hide a damaged journal', () => {
+    const files = new Results(root)
+    writeFileSync(new URL('leftovers.json', files.folder), '{"proj')
+    expect(() => files.recall('a')).toThrow('not readable')
   })
 })

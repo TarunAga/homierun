@@ -1,12 +1,13 @@
 // One unattended load run: safety checks, guests, stages, results, cleanup.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { parseEnv } from 'node:util'
 import { judge, predictRefusals, type Check, type StageFacts } from './budget'
 import { conclude, configDiffers, provisionalReasons, unmeasured } from './conclusion'
 import { Database, lockSampleMs } from './database'
+import { attempt, Results } from './files'
 import { applyPressure, playGame, settings, type GameResult, type GameSettings } from './game'
 import { refresh, signUp, type Guest } from './guests'
 import type { GameLedger } from './ledger'
@@ -63,8 +64,6 @@ export function readOptions(args: readonly string[]): Options {
 }
 
 const root = new URL('../../', import.meta.url)
-const folder = new URL('test-results/load/', root)
-const leftovers = new URL('leftovers.json', folder)
 
 function read(name: string) {
   try { return readFileSync(new URL(name, root), 'utf8') } catch { return '' }
@@ -106,7 +105,8 @@ export async function main(args: readonly string[]): Promise<number> {
   const stages = modes[options.mode]!(options.lobbies)
   const log = (text: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`)
   const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-  mkdirSync(folder, { recursive: true })
+  const files = new Results(root)
+  const name = `${stamp}-${options.mode}`
 
   // The run has the machine to itself only if nobody else is busy before it starts.
   const meter = processorMeter()
@@ -152,10 +152,7 @@ export async function main(args: readonly string[]): Promise<number> {
     problems: [] as string[],
     cleanup: 'not run' as string,
   }
-  const save = () => {
-    writeFileSync(new URL(`${stamp}-${options.mode}.json`, folder), JSON.stringify(report, null, 2) + '\n')
-    writeFileSync(new URL(`${stamp}-${options.mode}.md`, folder), describe(report))
-  }
+  const save = () => files.save(name, report, describe(report))
 
   const problems = new Map<string, number>()
   const problem = (text: string) => {
@@ -184,15 +181,12 @@ export async function main(args: readonly string[]): Promise<number> {
   const lobbies: string[] = []
   const phones: Phone[] = []
   // What a killed run leaves behind, so that the next one can tidy up. IDs and the match limit only.
-  const left = JSON.parse(read('test-results/load/leftovers.json') || '{}') as {
-    project?: string; guests?: string[]; lobbies?: string[]; admission?: { open: boolean; max: number }
-  }
-  const old = left.project === project ? left : {}
+  const old = files.recall(project)
   const before = old.admission ?? await db?.admission()
-  const journal = () => writeFileSync(leftovers, JSON.stringify({
-    project, admission: before, guests: [...old.guests ?? [], ...guests.map(({ id }) => id)],
-    lobbies: [...old.lobbies ?? [], ...lobbies],
-  }))
+  const journal = () => files.remember({
+    project, guests: [...old.guests ?? [], ...guests.map(({ id }) => id)],
+    lobbies: [...old.lobbies ?? [], ...lobbies], ...(before ? { admission: before } : {}),
+  })
   let stopping = false
   let interrupts = 0
   const interrupt = () => {
@@ -242,6 +236,8 @@ export async function main(args: readonly string[]): Promise<number> {
       log(`${stage.name}: starting, at least ${stage.minMinutes} min.`)
       const { facts, details } = await playStage(stage, extra)
       report.stages.push(details)
+      // Only now is there something better on disk.
+      report.unfinishedStage = null
       report.checks.push(...judge(facts))
       save()
       for (const check of judge(facts)) {
@@ -270,14 +266,16 @@ export async function main(args: readonly string[]): Promise<number> {
   report.outcome = outcome
   report.endedAt = new Date().toISOString()
   save()
-  console.log(`\n${describe(report)}\nResults: test-results/load/${stamp}-${options.mode}.json`)
+  console.log(`\n${describe(report)}\nResults: tests/load/results/${name}.json`)
   return code
+
+  const optional = <T>(what: string, ask: () => Promise<T>) => attempt(what, ask, problem)
 
   async function tidy(db: Database) {
     try {
       if (before) await db.setAdmission(before.open, before.max)
       if (await db.remove(guests.map(({ id }) => id), lobbies)) throw new Error('guests remain')
-      rmSync(leftovers, { force: true })
+      files.forget()
       return `Removed ${guests.length} guests and ${lobbies.length} lobbies, and restored the match limit.`
     } catch (error) {
       problem('Cleanup failed')
@@ -293,8 +291,8 @@ export async function main(args: readonly string[]): Promise<number> {
     const delay = monitorEventLoopDelay({ resolution: 10 })
     const from = await db?.now() ?? 0
     if (db) await db.setAdmission(true, stage.lobbies)
-    const statementsBefore = await db?.statements('sync_v1')
-    const healthBefore = await db?.health()
+    const statementsBefore = await optional('Statement times', async () => db?.statements('sync_v1'))
+    const healthBefore = await optional('Health', async () => db?.health())
     const since = Date.now() / 1000
     const alerts = new Set<string>()
     const watch = setInterval(() => {
@@ -390,13 +388,13 @@ export async function main(args: readonly string[]): Promise<number> {
     const cpu = process.cpuUsage(own)
     const busy = meter()
     clearInterval(watch)
-    report.unfinishedStage = null
-    const sampled = db && await db.drain(from, await db.now())
-    const health = await db?.health()
+    // From here on nothing extra may cost the numbers of the phones.
+    const sampled = await optional('Lock waits', async () => db && await db.drain(from, await db.now()))
+    const health = await optional('Health', async () => db?.health())
     for (const alert of health?.alerts ?? []) alerts.add(alert)
-    const jobs = await db?.jobs(since) ?? null
-    const statements = await db?.statements('sync_v1')
-    const games = await db?.games(mine) ?? []
+    const jobs = await optional('Job times', async () => db?.jobs(since)) ?? null
+    const statements = await optional('Statement times', async () => db?.statements('sync_v1'))
+    const games = await optional('Outcomes in the database', async () => db?.games(mine)) ?? []
     for (const game of games) {
       const result = results.find(({ lobbyId }) => lobbyId === game.lobby)
       if (!result) continue
@@ -443,7 +441,7 @@ export async function main(args: readonly string[]): Promise<number> {
       name: stage.name, summary, minMinutes: stage.minMinutes, scenarios, violations: broken, failedGames,
       lobbies: stage.lobbies, players: stage.players, predictedRefusals,
       playerSeconds: results.reduce((sum, { players, startedAt, finishedAt }) => sum + players * (finishedAt - startedAt) / 1000, 0),
-      alerts: db ? [...alerts] : null, jobs, clientDelayMs: clientDelay,
+      alerts: health ? [...alerts] : null, jobs, clientDelayMs: clientDelay,
     }
     const calls = (statements?.calls ?? 0) - (statementsBefore?.calls ?? 0)
     const peak = (values: number[] = []) => percentiles(values)
@@ -465,7 +463,7 @@ export async function main(args: readonly string[]): Promise<number> {
           connections: peak(sampled?.ticks.map(({ connections }) => connections)),
           activeConnections: peak(sampled?.ticks.map(({ active }) => active)),
           // Includes the few requests that queued behind the lock held on purpose.
-          meanSyncStatementMsWithHeldLock: calls > 0 ? round((statements!.ms - statementsBefore!.ms) / calls) : null,
+          meanSyncStatementMsWithHeldLock: calls > 0 && statementsBefore ? round((statements!.ms - statementsBefore!.ms) / calls) : null,
           jobs, alerts: [...alerts],
           tables: Object.fromEntries(Object.entries(health?.tables ?? {}).map(([name, { rows, bytes }]) =>
             [name, { rows, bytes, grewBytes: bytes - (healthBefore?.tables[name]?.bytes ?? 0) }])),
