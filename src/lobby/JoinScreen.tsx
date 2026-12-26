@@ -4,7 +4,7 @@ import { createCommandRunner } from './commands'
 import { joinLobby, type Navigate } from './entry'
 import { captureInvite, codePattern, forgetInvite, normalizeCode, type LinkInvite } from './invite'
 import { inviteUnavailable } from './messages'
-import { Alert, Field, Screen, useMounted } from './ui'
+import { Alert, Field, Screen, useCooldown, useMounted } from './ui'
 
 export interface JoinScreenProps {
   ports: GamePorts
@@ -20,6 +20,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
   const [errors, setErrors] = useState<{ name?: string, code?: string }>({})
   const [busy, setBusy] = useState(false)
   const mounted = useMounted()
+  const cooldown = useCooldown()
   const token = link && 'token' in link ? link.token : null
 
   useEffect(() => {
@@ -41,6 +42,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (cooldown.waiting) return
     const parsed = nameSchema.safeParse(name)
     const joinCode = normalizeCode(code)
     const next = {
@@ -64,6 +66,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
       setLink({ invalid: true })
     }
     if (result.code === 'NAME_TAKEN') setErrors({ name: 'That name is taken here.' })
+    cooldown.start(result.retryAfterMs)
     setProblem(result.message)
   }
 
@@ -76,7 +79,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
         autoCapitalize="characters" autoComplete="off" spellCheck={false} maxLength={12}
         hint="8 characters, from the leader’s screen" onChange={event => setCode(event.target.value)} />}
       <Alert>{problem}</Alert>
-      <button type="submit" className="lobby-primary" disabled={busy}>{busy ? 'Joining…' : 'Join lobby'}</button>
+      <button type="submit" className="lobby-primary" disabled={busy || cooldown.waiting}>{busy ? 'Joining…' : 'Join lobby'}</button>
     </form>
     <div className="lobby-stack">
       {token && <button type="button" onClick={useCode}>Enter a code instead</button>}

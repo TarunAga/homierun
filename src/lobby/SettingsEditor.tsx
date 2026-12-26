@@ -6,7 +6,7 @@ import { errorText, failureText } from './messages'
 import { ParkOutline } from './ParkOutline'
 import { automaticBreaks, removeRound, setRounds, validateDraft, type Draft } from './settingsDraft'
 import type { LocationSession } from './useLocationSession'
-import { Alert, Field, useNow } from './ui'
+import { Alert, Field, useCooldown } from './ui'
 import { ZonePreview, type Preview } from './ZonePreview'
 
 /** Loads a server preview for exactly these settings. */
@@ -15,10 +15,9 @@ export function usePreview(ports: GamePorts) {
   const [result, setResult] = useState<{ key: string, preview: Preview } | null>(null)
   const [problem, setProblem] = useState<{ key: string, text: string } | null>(null)
   const [loading, setLoading] = useState(false)
-  const [until, setUntil] = useState(0)
   const latest = useRef('')
   const flight = useRef('')
-  const now = useNow(until > 0)
+  const cooldown = useCooldown()
 
   async function load(settings: Settings) {
     const key = JSON.stringify(settings)
@@ -33,7 +32,7 @@ export function usePreview(ports: GamePorts) {
     setLoading(false)
     if (failure) setProblem({ key, text: failureText(failure) })
     else if (!reply.ok) {
-      if (reply.retryAfterMs) setUntil(Date.now() + reply.retryAfterMs)
+      cooldown.start(reply.retryAfterMs)
       setProblem({
         key, text: reply.code === 'INVALID_INPUT'
           ? 'The server can’t build playable zones from these settings. Check the centre, radius and park outline. A park outline must clip a smaller area each round.'
@@ -45,9 +44,11 @@ export function usePreview(ports: GamePorts) {
   return {
     load,
     loading,
-    waiting: now < until,
+    waiting: cooldown.waiting,
     for: (settings: Settings | null) => settings && result?.key === JSON.stringify(settings) ? result.preview : null,
-    problem: (settings: Settings | null) => settings && problem?.key === JSON.stringify(settings) ? problem.text : '',
+    // While the server asks us to wait, keep the reason visible even after an edit.
+    problem: (settings: Settings | null) =>
+      problem && (cooldown.waiting || (settings && problem.key === JSON.stringify(settings))) ? problem.text : '',
   }
 }
 

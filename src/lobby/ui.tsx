@@ -43,6 +43,7 @@ export function useNow(running: boolean) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!running) return
+    setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 500)
     return () => clearInterval(timer)
   }, [running])
@@ -57,4 +58,16 @@ export function useMounted() {
     return () => { mounted.current = false }
   }, [])
   return mounted
+}
+
+/** Honors retryAfterMs: `waiting` stays true until the server's delay has passed. */
+export function useCooldown() {
+  const [until, setUntil] = useState(0)
+  const now = useNow(until > 0)
+  return {
+    waiting: now < until,
+    start(retryAfterMs: number | undefined) {
+      if (retryAfterMs) setUntil(Date.now() + retryAfterMs)
+    },
+  }
 }

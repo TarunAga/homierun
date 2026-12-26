@@ -362,6 +362,43 @@ test('the way back to a current game appears after Create and after FORBIDDEN', 
   await expect(page).toHaveURL(new RegExp(lobbyPath + '$'))
 })
 
+test('join, create and preview wait out retryAfterMs and say why', async ({ page }) => {
+  await page.goto('/join')
+  const limit = (name: string) => page.evaluate(command => {
+    window.server.retryAfterMs = 2500
+    window.server.fail(command, 'RATE_LIMITED')
+  }, name)
+  await limit('join_lobby_v1')
+  await page.getByLabel('Your name').fill('Birch')
+  await page.getByLabel('Join code').fill('ABCDEFGH')
+  const join = page.getByRole('button', { name: 'Join lobby' })
+  await join.click()
+  await expect(page.getByRole('alert')).toContainText('Too many attempts. Try again in 3 seconds.')
+  await expect(join).toBeDisabled()
+  await expect(join).toBeEnabled()
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Create a lobby' }).click()
+  await page.getByLabel('Your name').fill('Aster')
+  await page.getByLabel('Centre latitude').fill('0')
+  await page.getByLabel('Centre longitude').fill('0')
+  const preview = page.getByRole('button', { name: 'Preview schedule and zones' })
+  await limit('preview_zones_v1')
+  await preview.click()
+  await page.getByLabel('Catch distance (m)').fill('20')
+  await expect(preview).toBeDisabled()
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many attempts' })).toBeVisible()
+  await expect(preview).toBeEnabled()
+  await preview.click()
+
+  await limit('create_lobby_v1')
+  const create = page.getByRole('button', { name: 'Create lobby' })
+  await create.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many attempts' })).toBeVisible()
+  await expect(create).toBeDisabled()
+  await expect(create).toBeEnabled()
+})
+
 for (const [how, query] of [['Stop sharing', ''], ['leave', ''], ['cancel', '?as=leader'], ['unmount', '']] as const) {
   test(`the GPS watch really stops on ${how}`, async ({ page }) => {
     await manualGps(page)

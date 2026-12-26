@@ -6,7 +6,7 @@ import { createInviteStore } from './invite'
 import { SettingsEditor } from './SettingsEditor'
 import { defaultDraft } from './settingsDraft'
 import { useCentreRequest, useLocationSession } from './useLocationSession'
-import { Alert, Field, Screen, useMounted } from './ui'
+import { Alert, Field, Screen, useCooldown, useMounted } from './ui'
 
 export interface HomeScreenProps {
   ports: GamePorts
@@ -62,6 +62,7 @@ function CreateLobby({ ports, navigate, onBack, onRefused, resume }: HomeScreenP
   const [nameError, setNameError] = useState('')
   const [busy, setBusy] = useState(false)
   const mounted = useMounted()
+  const cooldown = useCooldown()
   const location = useLocationSession(ports.location)
   // One reading fills in the centre, then sharing stops.
   const centre = useCentreRequest(location, fix =>
@@ -80,6 +81,7 @@ function CreateLobby({ ports, navigate, onBack, onRefused, resume }: HomeScreenP
       location.stop()
       navigate('/lobby/' + result.lobbyId)
     } else {
+      cooldown.start(result.retryAfterMs)
       setProblem(result.message)
       if (result.code === 'FORBIDDEN') onRefused()
     }
@@ -91,7 +93,7 @@ function CreateLobby({ ports, navigate, onBack, onRefused, resume }: HomeScreenP
       onChange={event => setName(event.target.value)} />
     <SettingsEditor ports={ports} draft={draft} onChange={setDraft} location={location}
       onUseLocation={centre.start} locating={centre.pending}
-      confirmLabel={busy ? 'Creating…' : 'Create lobby'} confirmDisabled={busy}
+      confirmLabel={busy ? 'Creating…' : 'Create lobby'} confirmDisabled={busy || cooldown.waiting}
       onConfirm={settings => { void confirm(settings) }} />
     {location.active && <button type="button" onClick={location.stop}>
       Stop sharing</button>}

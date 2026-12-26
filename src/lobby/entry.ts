@@ -4,7 +4,8 @@ import { createInvite, type InviteStore } from './invite'
 import { errorText, failureText, type ErrorCode } from './messages'
 
 export type Navigate = (path: string, options?: { replace?: boolean }) => void
-export type EntryResult = { ok: true, lobbyId: string } | { ok: false, message: string, code?: ErrorCode }
+export type EntryResult = { ok: true, lobbyId: string }
+  | { ok: false, message: string, code?: ErrorCode, retryAfterMs?: number | undefined }
 
 export function screenPath(snapshot: Pick<Snapshot, 'phase' | 'lobbyId'>) {
   const screen = snapshot.phase === 'waiting' || snapshot.phase === 'cancelled' ? 'lobby'
@@ -31,7 +32,7 @@ export async function createLobby(
     const collision = reply.code === 'INVITE_UNAVAILABLE'
     if (!collision || attempt === 3) {
       return {
-        ok: false, code: reply.code,
+        ok: false, code: reply.code, retryAfterMs: reply.retryAfterMs,
         message: collision ? 'Couldn’t create an invite. Try again.' : errorText(reply.code, 'create', reply.retryAfterMs),
       }
     }
@@ -44,6 +45,9 @@ export async function joinLobby(
   const { reply, failure } = await runner.run(JSON.stringify([name, invite]), 'join_lobby_v1',
     () => ({ name, ...invite }))
   if (failure) return { ok: false, message: failureText(failure) }
-  if (!reply.ok) return { ok: false, code: reply.code, message: errorText(reply.code, 'join', reply.retryAfterMs) }
+  if (!reply.ok) {
+    const { code, retryAfterMs } = reply
+    return { ok: false, code, retryAfterMs, message: errorText(code, 'join', retryAfterMs) }
+  }
   return reply.snapshot ? { ok: true, lobbyId: reply.snapshot.lobbyId } : unexpected
 }
