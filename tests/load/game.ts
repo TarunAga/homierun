@@ -24,13 +24,16 @@ const phaseOf = (snapshot: Snapshot | undefined) =>
   snapshot?.phase === 'active' ? `active ${snapshot.roundIndex}` : snapshot?.phase ?? 'none'
 
 /** Creates a lobby, lets everyone join and get ready. Returns its ID. */
-async function gather(world: World, phones: Phone[], leader: Phone, options: GameSettings, ledger: GameLedger) {
+async function gather(world: World, phones: Phone[], leader: Phone, options: GameSettings, ledger: GameLedger,
+  onLobby: (lobbyId: string) => void) {
   for (const phone of phones) phone.begin(ledger)
   const secret = invite()
   const name = (phone: Phone) => `Load ${phone.index + 1}`
   const created = await leader.command('create_lobby_v1', () => ({ name: name(leader), settings: options, ...secret }))
   if (!created.ok || !created.snapshot) throw new Error(`Could not create a lobby: ${created.ok ? 'no snapshot' : created.code}`)
   const lobbyId = created.snapshot.lobbyId
+  // Before anything else can fail, so that a lobby that is given up can be closed.
+  onLobby(lobbyId)
   await Promise.all(phones.map(async phone => {
     if (phone !== leader) {
       await pause(world.random() * 2000)
@@ -90,8 +93,7 @@ Promise<GameResult> {
   const background: Promise<unknown>[] = []
   let ticker: ReturnType<typeof setInterval> | undefined
   try {
-    result.lobbyId = await gather(world, phones, leader, options, ledger)
-    onLobby(result.lobbyId)
+    result.lobbyId = await gather(world, phones, leader, options, ledger, onLobby)
     ticker = setInterval(() => { for (const phone of phones) phone.step() }, 1000)
     await until(() => allReady(leader.snapshot, phones.length), 20_000, 'everyone is ready')
     await gate?.()
@@ -195,8 +197,7 @@ export async function applyPressure(world: World, phones: Phone[], options: Game
   const ledger = new GameLedger()
   const result: PressureResult = { refused: false, throttled: false, held: false, problems: [] }
   const [leader, , noisy] = phones as [Phone, Phone, Phone]
-  const lobbyId = await gather(world, phones, leader, options, ledger)
-  onLobby(lobbyId)
+  const lobbyId = await gather(world, phones, leader, options, ledger, onLobby)
   const ticker = setInterval(() => { for (const phone of phones) phone.step() }, 1000)
   try {
     await until(() => allReady(leader.snapshot, phones.length), 20_000, 'the extra lobby is ready')

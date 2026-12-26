@@ -31,6 +31,24 @@ describe('the local database', () => {
   })
 })
 
+describe('a game that was given up', () => {
+  const lobby = '20000000-0000-4000-8000-000000000001'
+  const giveUp = async (status: string) => {
+    const docker = fakeDocker((_, sql) => sql.includes('cancel_match') ? status : '0')
+    expect(await new Database('test', docker.launch).giveUp(lobby)).toBe(status)
+    return docker.started.map(({ input }) => input).join()
+  }
+
+  it('is cancelled through the operator function', async () => {
+    const sql = await giveUp('cancelled')
+    expect(sql).toContain(`game.cancel_match((array['${lobby}']`)
+    expect(sql).not.toContain('delete')
+  })
+  it('loses its lobby when there was no match yet', async () => {
+    expect(await giveUp('waiting')).toMatch(/delete from game\.lobbies where id = any \(array\['20000000/)
+  })
+})
+
 describe('the claim of one run', () => {
   const claiming = (reply: string) => {
     const docker = fakeDocker(() => undefined)

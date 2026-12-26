@@ -197,6 +197,14 @@ export class Database {
     return lines.includes('locked')
   }
 
+  /** Ends a game that was given up. Otherwise its players stay seated and cannot play again. */
+  async giveUp(lobby: string) {
+    const status = await this.query(`select status from game.cancel_match((${list([lobby])})[1]);`)
+    // There was no match to cancel yet.
+    if (status === 'waiting') await this.remove([], [lobby])
+    return status
+  }
+
   async remove(guests: readonly string[], lobbies: readonly string[]) {
     // Guests keep a seat until their lobby is gone, whichever lobby that is.
     await this.query(`begin;

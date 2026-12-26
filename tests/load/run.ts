@@ -344,12 +344,17 @@ export async function main(args: readonly string[]): Promise<number> {
         const plan = together ? stage.first : stage.then[(game - 1 + index) % stage.then.length]!
         if (!together) await pause(world.random() * 5000)
         let waiting = together
+        let lobbyId = ''
         predictedRefusals += predictRefusals(team.length, plan.roundSeconds.length)
         try {
           const result = await playGame({
             // Creating is limited to five lobbies per guest and hour, so the leader changes each time.
             world, phones: team, leader: team[game % team.length]!, settings: plan,
-            onLobby: track, stopping: () => stopping,
+            onLobby: id => {
+              lobbyId = id
+              track(id)
+            },
+            stopping: () => stopping,
             ...(together ? {
               gate: async () => {
                 ready++
@@ -375,6 +380,10 @@ export async function main(args: readonly string[]): Promise<number> {
           if (waiting) settled++
           failedGames++
           if (!stopping) problem(`Game failed: ${(error as Error).message}`)
+          if (lobbyId && db) {
+            const status = await optional('A game that was given up', () => db.giveUp(lobbyId))
+            log(`${stage.name}: gave up game ${game + 1} of lobby ${index + 1}, which was ${status}.`)
+          }
         }
       }
     })

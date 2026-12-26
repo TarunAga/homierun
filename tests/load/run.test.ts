@@ -8,7 +8,7 @@ import type { Check } from './budget'
 import { conclude, configDiffers, provisionalReasons, unmeasured, type Finish } from './conclusion'
 import { attempt, Results } from './files'
 import type { Guest } from './guests'
-import { quietMoment } from './game'
+import { playGame, quietMoment, settings } from './game'
 import { GameLedger } from './ledger'
 import type { Group, RequestRecord } from './metrics'
 import { createWire, Phone, ServerClock, type World } from './phone'
@@ -119,6 +119,21 @@ describe('a simulated phone', () => {
     await connect(answer({ ok: false, code: 'PHASE_CHANGED' })).command('sync_v1', () => sync)
     expect(JSON.stringify(records)).not.toContain('secret-token')
   })
+})
+
+it('names a lobby before anything in it can fail', async () => {
+  const phone = (index: number) => ({
+    index, begin() {}, watch() {}, close() {}, step() {}, fix: () => null,
+    command: async (name: string) => name === 'create_lobby_v1'
+      ? { ok: true, snapshot: { lobbyId: 'the lobby' } } : { ok: false, code: 'FORBIDDEN' },
+  }) as unknown as Phone
+  const lobbies: string[] = []
+  const phones = [phone(0), phone(1)]
+  await expect(playGame({
+    world: { random: () => 0, violation() {}, clock: new ServerClock() } as unknown as World, phones, leader: phones[0]!,
+    settings: settings(100, 5, 15, 1, 15, [30]), onLobby: id => lobbies.push(id), stopping: () => false,
+  })).rejects.toThrow('Could not')
+  expect(lobbies).toEqual(['the lobby'])
 })
 
 it('holds the lock away from every deadline', () => {
