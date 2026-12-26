@@ -58,6 +58,10 @@ export const settingsSchema = z.strictObject({
   breakSeconds: z.array(z.int().min(15).max(1800).nullable()).max(9).optional(),
   /** Absent when the game has no mystery boxes. The server checks that each one lies inside the first zone. */
   mysteryBoxes: z.array(z.strictObject({ lat, lng })).min(1).max(10).optional(),
+  /** Absent when off. A caught hider may give a teammate away instead of being out. */
+  snitch: z.literal(true).optional(),
+  /** Absent when off. A hider may show taggers roughly where they are to earn a shield. */
+  taunt: z.literal(true).optional(),
 }).transform((settings, ctx) => {
   // Run schedule checks only after the individual fields passed validation.
   const { roundSeconds, breakSeconds, catchM } = settings
@@ -67,6 +71,11 @@ export const settingsSchema = z.strictObject({
   }
   if (settings.mysteryBoxes && roundSeconds.length < 2) {
     ctx.addIssue({ code: 'custom', path: ['mysteryBoxes'], message: 'Mystery boxes need at least two rounds' })
+  }
+  for (const [rule, name] of [['snitch', 'Snitching needs'], ['taunt', 'Taunts need']] as const) {
+    if (settings[rule] && roundSeconds.length < 2) {
+      ctx.addIssue({ code: 'custom', path: [rule], message: `${name} at least two rounds` })
+    }
   }
   const { rounds } = computeSchedule(settings)
   const smallest = rounds.at(-1)
@@ -100,6 +109,9 @@ const join = { ...command, name: nameSchema }
 const target = { ...versioned, targetSeatId: uuidSchema }
 const rpc = <T extends z.ZodType>(input: T) => z.strictObject({ input })
 
+export const tauntSoundSchema = z.enum(['laugh', 'chicken', 'slow'])
+export type TauntSound = z.infer<typeof tauntSoundSchema>
+
 export const requestSchemas = {
   create_lobby_v1: rpc(z.strictObject({ ...join, ...invite, settings: settingsSchema })),
   join_lobby_v1: rpc(z.union([
@@ -128,6 +140,10 @@ export const requestSchemas = {
     fix: fixSchema.optional(),
   })),
   stop_tracking_v1: rpc(z.strictObject(member)),
+  play_move_v1: rpc(z.discriminatedUnion('move', [
+    z.strictObject({ ...member, move: z.enum(['snitch', 'accept']) }),
+    z.strictObject({ ...member, move: z.literal('taunt'), sound: tauntSoundSchema }),
+  ])),
 }
 
 export type RpcName = keyof typeof requestSchemas

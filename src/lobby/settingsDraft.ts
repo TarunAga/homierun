@@ -16,6 +16,8 @@ export interface Draft {
   outline: string
   /** One "latitude, longitude" mystery box per line. Blank means none. */
   boxes: string
+  snitch: boolean
+  taunt: boolean
 }
 export type Errors = Partial<Record<string, string>>
 export type Point = { lat: number, lng: number }
@@ -31,6 +33,8 @@ export const defaultDraft: Draft = {
   breakSeconds: ['', '', '', ''],
   outline: '',
   boxes: '',
+  snitch: false,
+  taunt: false,
 }
 
 export function draftFrom(settings: Settings): Draft {
@@ -47,6 +51,8 @@ export function draftFrom(settings: Settings): Draft {
     outline: formatPoints(settings.parkOutline?.coordinates[0].slice(0, -1)
       .map(([lng, lat]) => ({ lat, lng })) ?? []),
     boxes: formatPoints(settings.mysteryBoxes ?? []),
+    snitch: settings.snitch ?? false,
+    taunt: settings.taunt ?? false,
   }
 }
 
@@ -211,6 +217,8 @@ export function validateDraft(draft: Draft): { settings: Settings | null, errors
     dispersalSeconds: number(draft.dispersalSeconds),
     breakSeconds: draft.breakSeconds.map(value => value.trim() === '' ? null : Number(value)),
     ...(placed.boxes && { mysteryBoxes: placed.boxes }),
+    ...(draft.snitch && { snitch: true }),
+    ...(draft.taunt && { taunt: true }),
   })
   if (!result.success) {
     for (const issue of result.error.issues) {

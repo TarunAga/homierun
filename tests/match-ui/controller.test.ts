@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Availability, Boxes, Fix, RpcResponse, Snapshot } from '../../src/contracts'
+import type { Availability, Boxes, Fix, Moves, RpcResponse, Snapshot } from '../../src/contracts'
 import { createMatchController, type MatchStorage } from '../../src/match/controller'
 import type { CueOutput } from '../../src/match/cues'
 import { TransportError, type WatchOptions } from '../../src/transport'
@@ -49,11 +49,11 @@ function setup({ storage, storageEvents, permission = 'granted' }: {
     change: undefined as ((state: Availability) => void) | undefined,
   }
   const locks = { requests: 0, live: 0, gate: null as Promise<void> | null }
-  const loop = { started: 0, stopped: 0, discarded: 0, offered: [] as Fix[], options: null as WatchOptions | null }
+  const loop = { started: 0, stopped: 0, discarded: 0, refreshed: 0, offered: [] as Fix[], options: null as WatchOptions | null }
   const output = {
     vibrationSupported: true, soundSupported: true,
     enableSound: vi.fn(async () => true), disableSound: vi.fn(),
-    beep: vi.fn(() => true), vibrate: vi.fn(() => true),
+    beep: vi.fn(() => true), play: vi.fn(() => true), vibrate: vi.fn(() => true),
   } satisfies CueOutput
   const call = vi.fn(async (name: string, request?: unknown, signal?: AbortSignal): Promise<RpcResponse> => {
     void name
@@ -94,7 +94,7 @@ function setup({ storage, storageEvents, permission = 'granted' }: {
       loop.options = options
       return {
         stop() { loop.stopped++ },
-        refresh() {},
+        refresh() { loop.refreshed++ },
         offerFix(fix) { loop.offered.push(fix) },
         discardFixes() { loop.discarded++ },
       }
@@ -166,6 +166,97 @@ describe('mystery boxes', () => {
     expect(app.controller.getState().blocked.map(entry => entry.seconds)).toEqual([19, 4])
     await vi.advanceTimersByTimeAsync(5_000)
     expect(app.controller.getState().blocked).toEqual([{ seatId: first!.seatId, seconds: 14 }])
+  })
+})
+
+describe('snitching and taunts', () => {
+  const active = { ...snapshots.active, settings: { ...snapshots.active.settings, snitch: true, taunt: true } } as const
+  const seatId = active.leaderSeatId
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString()
+  const withMoves = (moves: Moves) => ({ ...reply(active), moves }) as RpcResponse
+  const plays = (app: ReturnType<typeof setup>) => app.call.mock.calls.filter(([name]) => name === 'play_move_v1')
+    .map(([, request]) => (request as { input: Record<string, string> }).input)
+  async function offered() {
+    const app = await live({}, active)
+    app.controller.setVibration(true)
+    app.loop.options!.onReply(withMoves({}))
+    app.loop.options!.onReply(withMoves({ offer: { seatId, until: at(13) } }))
+    await vi.advanceTimersByTimeAsync(0)
+    return app
+  }
+  const pulses = (app: ReturnType<typeof setup>) =>
+    (app.output.vibrate.mock.calls as unknown as [number[]][]).filter(([pattern]) => pattern.length === 9).length
+
+  it('keeps calling while the offer is open, and stops at its end', async () => {
+    const app = await offered()
+    expect(app.controller.getState()).toMatchObject({ moves: { offer: { seatId, seconds: 13 } }, announcement: expect.stringContaining('caught you') })
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(pulses(app)).toBe(3)
+    await vi.advanceTimersByTimeAsync(7_100)
+    expect(app.controller.getState().moves?.offer).toBeNull()
+    const before = pulses(app)
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(pulses(app)).toBe(before)
+  })
+
+  it('shows the answer at once, and sends one command for two taps', async () => {
+    const app = await offered()
+    app.call.mockResolvedValueOnce(withMoves({ safe: { seatId, until: at(20) } }))
+    void app.controller.play('snitch')
+    void app.controller.play('accept')
+    expect(app.controller.getState().moving).toBe('snitch')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(plays(app)).toMatchObject([{ move: 'snitch' }])
+    expect(app.controller.getState()).toMatchObject({
+      moving: null, moveProblem: null, moves: { offer: null, safe: { seconds: 20 } }, announcement: expect.stringContaining('You snitched') })
+  })
+
+  it('repeats the same command after a lost reply, and a new one after a refusal', async () => {
+    const app = await offered()
+    app.call.mockRejectedValueOnce(new TransportError('NETWORK'))
+    await app.controller.play('snitch')
+    expect(app.controller.getState()).toMatchObject({ moving: null, moveProblem: expect.stringContaining('Can’t reach') })
+    app.call.mockResolvedValueOnce({ ok: false, code: 'PHASE_CHANGED' })
+    await app.controller.play('snitch')
+    expect(app.controller.getState()).toMatchObject({ connection: 'ok', moveProblem: 'Too late to choose.' })
+    app.call.mockRejectedValueOnce(new TransportError('SUPERSEDED'))
+    await app.controller.play('snitch')
+    expect(app.controller.getState().moveProblem).toBeNull()
+    const [first, second, third] = plays(app).map(input => input.requestId)
+    expect(second).toBe(first)
+    expect(third).not.toBe(first)
+    expect(app.loop.refreshed).toBe(3)
+  })
+
+  it('takes a problem away after a while', async () => {
+    const app = await live({}, active)
+    app.call.mockResolvedValueOnce({ ok: false, code: 'NOT_READY' })
+    await app.controller.play('taunt', 'chicken')
+    expect(plays(app)).toMatchObject([{ move: 'taunt', sound: 'chicken' }])
+    expect(app.controller.getState().moveProblem).toContain('GPS')
+    await vi.advanceTimersByTimeAsync(6_500)
+    expect(app.controller.getState().moveProblem).toBeNull()
+  })
+
+  it('claims nothing after a hidden spell until a fresh reply', async () => {
+    const app = await offered()
+    await app.visibility('hidden')
+    await app.visibility('visible')
+    expect(app.controller.getState().moves?.offer).toBeNull()
+    // A late answer to a command is not a verified state.
+    app.call.mockResolvedValueOnce(withMoves({ safe: { seatId, until: at(20) } }))
+    await app.controller.play('snitch')
+    expect(app.controller.getState()).toMatchObject({ resuming: true, moves: { safe: null } })
+  })
+
+  it('lets a player answer after Stop sharing, but not a spectator', async () => {
+    const app = await offered()
+    app.controller.stopSharing()
+    await app.controller.play('accept')
+    expect(plays(app)).toHaveLength(1)
+    const out = await live({}, { ...active, eligible: false })
+    await out.controller.play('taunt')
+    expect(plays(out)).toHaveLength(0)
   })
 })
 

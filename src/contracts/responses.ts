@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { nameSchema, polygonSchema, settingsSchema, timestampSchema, uuidSchema } from './inputs'
+import { nameSchema, polygonSchema, settingsSchema, tauntSoundSchema, timestampSchema, uuidSchema } from './inputs'
 
 const revision = z.int().nonnegative()
 const zone = z.strictObject({
@@ -111,6 +111,45 @@ const openBoxes = z.strictObject({
 })
 export type Boxes = z.infer<typeof sealedBoxes> | z.infer<typeof openBoxes>
 
+const timed = z.strictObject({ seatId: uuidSchema, until: timestampSchema })
+const place = {
+  seatId: uuidSchema,
+  /** From this tagger, at the moment of the move. Null when the server had no good reading of both. */
+  direction: z.enum(['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest']).nullable(),
+  aboutM: z.int().min(20).multipleOf(20).nullable(),
+  until: timestampSchema,
+}
+/** The caller's own side of snitching and taunts. A spectator gets an empty object. */
+const movesSchema = z.union([
+  // Hiders
+  z.strictObject({
+    /** Snitch on somebody by then, or be out. `seatId` is the tagger. */
+    offer: timed.optional(),
+    /** Nobody can catch the caller until then. `seatId` is the tagger who was held off. */
+    safe: timed.optional(),
+    snitchedOn: z.strictObject({ until: timestampSchema }).optional(),
+    taunt: z.strictObject({
+      ready: z.boolean(),
+      shield: z.enum(['none', 'earning', 'held']),
+      shieldAt: timestampSchema.nullable(),
+    }).optional(),
+  }),
+  // Taggers
+  z.strictObject({
+    /** Hiders who are deciding whether to snitch. */
+    caught: z.array(timed).min(1).optional(),
+    /** Hiders this tagger cannot catch until then. */
+    blocked: z.array(timed).min(1).optional(),
+    clues: z.array(z.discriminatedUnion('kind', [
+      z.strictObject({ ...place, kind: z.literal('snitch'), sound: z.null() }),
+      z.strictObject({ ...place, kind: z.literal('taunt'), sound: tauntSoundSchema }),
+    ])).min(1).optional(),
+  }),
+])
+export type HiderMoves = z.infer<typeof movesSchema.options[0]>
+export type TaggerMoves = z.infer<typeof movesSchema.options[1]>
+export type Moves = HiderMoves & TaggerMoves
+
 const ok = { ok: z.literal(true), serverNow: timestampSchema }
 const update = {
   ...ok,
@@ -119,6 +158,8 @@ const update = {
   tracking: z.enum(['good', 'weak', 'stale', 'off']).nullable(),
   /** Only while playing a game with mystery boxes. */
   boxes: z.union([sealedBoxes, openBoxes]).optional(),
+  /** Only after the reveal, while playing a game with snitching or taunts. */
+  moves: movesSchema.optional(),
 }
 const receipt = {
   ...ok,
@@ -144,7 +185,9 @@ export const responseSchema = z.union([
     if (!boxes) return true
     const playing = 'settings' in snapshot && snapshot.phase !== 'waiting' && snapshot.settings.mysteryBoxes
     return Boolean(playing) && (!('eligible' in snapshot) ? sealedBoxes : openBoxes).safeParse(boxes).success
-  }, 'Boxes stay closed until the reveal'),
+  }, 'Boxes stay closed until the reveal').refine(({ moves, snapshot }) => {
+    return !moves || ('eligible' in snapshot && Boolean(snapshot.settings.snitch || snapshot.settings.taunt))
+  }, 'No moves before the reveal'),
   z.strictObject({ ...update, snapshot: z.null() }), // Unchanged sync
   z.strictObject(receipt), // Leave or retried cancellation
   z.strictObject({ ...receipt, preview }),

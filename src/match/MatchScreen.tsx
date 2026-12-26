@@ -9,6 +9,7 @@ import {
 import { boxesLeft } from './boxes'
 import { BoxStatus } from './BoxStatus'
 import { createBrowserCueOutput, type CueOutput } from './cues'
+import { MoveStatus, Offer, Taunt } from './MoveCards'
 import { PocketMode } from './PocketMode'
 import {
   awayText, edgeDistanceText, edgeInfo, edgeWarnings, eliminationText, formatRadius, formatSeconds, isFirstBreak,
@@ -190,6 +191,7 @@ function Live({ state, snapshot, controller, ports, output }: {
       <p className="match__eyebrow">{spectator ? 'Spectating' : 'HomieRun'}</p>
       <h1 ref={heading} tabIndex={-1}>{phaseTitle(snapshot)}</h1>
       {spectator && <div className="match__card" ref={status} tabIndex={-1}>{eliminationText(snapshot)}</div>}
+      {!spectator && !state.pocket && <Offer state={state} snapshot={snapshot} controller={controller} />}
       <div className="match__timer">
         <span id="match-timer-label">{timerLabel(snapshot)}</span>
         <strong role="timer" aria-live="off" aria-labelledby="match-timer-label">
@@ -220,7 +222,9 @@ function Live({ state, snapshot, controller, ports, output }: {
             from you.</p>}
       </section>}
 
+      {sharing && <MoveStatus state={state} snapshot={snapshot} />}
       {sharing && <BoxStatus state={state} snapshot={snapshot} />}
+      {sharing && <Taunt state={state} controller={controller} />}
 
       {sharing && state.needsConsent && <div className="match__card">
         <LocationPermission permission={state.permission} onEnable={controller.shareLocation} />

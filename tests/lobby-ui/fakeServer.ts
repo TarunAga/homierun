@@ -92,6 +92,8 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
         case 'set_ready_v1':
           ready(self, input.ready as boolean)
           return snapshot()
+        case 'play_move_v1':
+          return { ok: false, code: 'PHASE_CHANGED' }
         case 'stop_tracking_v1':
           ready(self, false)
           return snapshot()

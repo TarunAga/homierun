@@ -3,6 +3,7 @@ import type { GamePorts, Settings } from '../contracts'
 import { TrackingStatus } from '../location/status'
 import { createCommandRunner } from './commands'
 import { errorText, failureText } from './messages'
+import { MindGames } from './MindGames'
 import { MysteryBoxes } from './MysteryBoxes'
 import { ParkOutline } from './ParkOutline'
 import { automaticBreaks, removeRound, setRounds, validateDraft, type Draft } from './settingsDraft'
@@ -151,6 +152,8 @@ export function SettingsEditor({
 
     <MysteryBoxes center={center} radiusM={Number(draft.startRadiusM)} outline={draft.outline} value={draft.boxes}
       error={errors.mysteryBoxes} onChange={boxes => set({ boxes })} position={location.fix} />
+
+    <MindGames draft={draft} errors={errors} onChange={set} />
 
     <button type="submit" ref={previewButton} disabled={previewWaiting}>
       {preview.loading ? 'Loading preview…' : 'Preview schedule and zones'}

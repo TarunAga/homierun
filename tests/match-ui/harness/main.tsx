@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../src/app/style.css'
-import { responseSchema, type Boxes, type RpcResponse, type Snapshot, type Transport } from '../../../src/contracts'
+import { requestSchemas, responseSchema, type Boxes, type Moves, type RpcResponse, type Snapshot, type Transport } from '../../../src/contracts'
 import { createBrowserLocationProvider } from '../../../src/location/browser'
 import { createBrowserWakeLock } from '../../../src/location/wakeLock'
 import { mountMap } from '../../../src/map/browser'
@@ -36,6 +36,10 @@ set((params.get('phase') ?? 'sealed') as Name, JSON.parse(params.get('patch') ??
 const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, watchesCleared: 0, lockRequests: 0, locks: 0 }
 const cues: string[] = []
 let boxes = JSON.parse(params.get('boxes') ?? 'null') as Boxes | null
+let moves = JSON.parse(params.get('moves') ?? 'null') as Moves | null
+/** What the next move answers: a refusal, or the moves after it. */
+let answer: 'PHASE_CHANGED' | 'NOT_READY' | Moves = {}
+const plays: string[] = []
 let boxTracking: 'good' | 'weak' = 'good'
 let online = true
 let errorCode: 'NOT_MEMBER' | null = null
@@ -60,9 +64,17 @@ const transport: Transport = {
       counts.stops++
       return responseSchema.parse(commandReply(current, new Date(nowMs()).toISOString(), 'off'))
     }
+    if (name === 'play_move_v1') {
+      const { input } = requestSchemas.play_move_v1.parse(request)
+      plays.push('sound' in input ? `${input.move} ${input.sound}` : input.move)
+      if (typeof answer === 'string') return { ok: false, code: answer }
+      moves = answer
+      return responseSchema.parse({ ...commandReply(current, new Date(nowMs()).toISOString(), 'good'), moves })
+    }
     if (name === 'sync_v1') counts.syncs++
     const reply = leak(await fixtures.call(name, request, signal))
-    return boxes && reply.ok ? responseSchema.parse({ ...reply, boxes, tracking: boxTracking }) : reply
+    return (boxes || moves) && reply.ok
+      ? responseSchema.parse({ ...reply, ...(boxes && { boxes }), ...(moves && { moves }), tracking: boxTracking }) : reply
   },
 }
 
@@ -141,7 +153,7 @@ Object.defineProperty(window, 'AudioContext', {
     async close() {}
     createGain() { return { gain: { value: 0 }, connect() {} } }
     createOscillator() {
-      return { frequency: { value: 0 }, connect() {}, stop() {}, start() { cues.push('beep') } }
+      return { frequency: { value: 0, linearRampToValueAtTime() {} }, connect() {}, stop() {}, start() { cues.push('beep') } }
     }
   },
 })
@@ -149,7 +161,8 @@ Object.defineProperty(window, 'AudioContext', {
 let unmount = () => {}
 const harness = {
   unmount() { unmount() },
-  counts, cues, set, gps, emit,
+  counts, cues, set, gps, emit, plays,
+  moves(next: Moves, reply: typeof answer = {}) { moves = next; answer = reply },
   boxes(next: Boxes, tracking: 'good' | 'weak' = 'good') { boxes = next; boxTracking = tracking },
   advance(ms: number) { advanced += ms },
   offline(value: boolean) { online = !value },

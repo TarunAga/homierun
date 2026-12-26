@@ -9,6 +9,7 @@ import { createLobbyController, type LobbyController, type LobbyState, type Watc
 import { preflight, selfSeat, startBlockers, type Waiting } from './lobbyModel'
 import { waitText } from './messages'
 import { SettingsEditor, usePreview } from './SettingsEditor'
+import { MindGameNotes } from './MindGames'
 import { boxRules } from './MysteryBoxes'
 import { draftFrom, duration } from './settingsDraft'
 import { useCentreRequest, useLocationSession, type LocationSession } from './useLocationSession'
@@ -207,6 +208,7 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
         {settings.roundSeconds.map(duration).join(', ')}{settings.mysteryBoxes && ` · ${settings.mysteryBoxes.length} mystery ${
           settings.mysteryBoxes.length === 1 ? 'box' : 'boxes'}`}</p>
       {settings.mysteryBoxes && <p className="lobby-note">{boxRules} Look out for traffic on the way.</p>}
+      <MindGameNotes settings={settings} />
       {shown
         ? <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} position={location.fix} />
         : <>

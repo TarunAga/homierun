@@ -26,6 +26,17 @@
 /* Changes are announced from the live region at the top, without the running seconds. */
 .match__box { border: 1px solid #ffd45c; border-radius: 14px; padding: .75rem 1rem }
 .pocket .match__box { margin: .6rem 0 }
+/* A caught player has seconds to answer, so the choice stays on screen while they scroll. */
+.match__offer {
+  position: sticky; top: 0; z-index: 2; display: grid; gap: .6rem; text-align: center;
+  background: #102922; border: 3px solid #ffd45c; border-radius: 14px; padding: .75rem 1rem;
+}
+.match__offer strong { font-size: 1.4rem; overflow-wrap: anywhere }
+.match .match__snitch, .pocket .pocket__hold.match__snitch {
+  min-height: 88px; font-size: 1.4rem; font-weight: 700; background: #ffd45c; color: #102922; border-color: #ffd45c;
+}
+.pocket .match__offer { background: #050706 }
+.match__snitch .pocket__progress { background: #c98f00 }
 /* The list doubles as the map key: solid current zone, dashed next zone. */
 .match__zones li::before {
   content: ''; display: inline-block; width: 1.3rem; margin-right: .5rem;

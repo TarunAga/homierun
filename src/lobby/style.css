@@ -72,3 +72,5 @@
 .lobby-ui p + p, .lobby-ui p + button { margin-top: 8px }
 /* Keep focused controls clear of the sticky Stop sharing bar. */
 .lobby-ui :is(button, input, textarea) { scroll-margin-bottom: 84px }
+.lobby-check { display: flex; align-items: center; gap: .6rem; min-height: 48px; font-weight: 700 }
+.lobby-check input { width: 1.4rem; height: 1.4rem; flex: none }

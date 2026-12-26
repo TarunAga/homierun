@@ -47,6 +47,16 @@ describe('settings draft', () => {
     expect(setRounds(draft, [...draft.roundSeconds, '60']).breakSeconds).toHaveLength(5)
   })
 
+  it('turns snitching and taunts on by themselves, for two rounds or more', () => {
+    expect(validateDraft(draft).settings).not.toHaveProperty('snitch')
+    const { settings } = validateDraft({ ...draft, snitch: true })
+    expect(settings).toMatchObject({ snitch: true })
+    expect(settings).not.toHaveProperty('taunt')
+    expect(validateDraft(draftFrom(settings!)).settings).toEqual(settings)
+    expect(errors({ snitch: true, taunt: true, roundSeconds: ['300'], breakSeconds: [] })).toMatchObject({
+      snitch: 'Snitching needs at least two rounds', taunt: 'Taunts need at least two rounds' })
+  })
+
   it('places boxes well inside the first zone and round-trips them', () => {
     const { settings } = validateDraft({ ...draft, boxes: '0.001, 0\n0, -0.0005' })
     expect(settings?.mysteryBoxes).toEqual([{ lat: 0.001, lng: 0 }, { lat: 0, lng: -0.0005 }])

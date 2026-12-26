@@ -1,10 +1,11 @@
-import type { Availability, Boxes, Fix, GamePorts, RpcResponse, Snapshot } from '../contracts'
+import type { Availability, Boxes, Fix, GamePorts, Moves, RpcResponse, Snapshot, TauntSound } from '../contracts'
 import { TransportError, type WatchOptions } from '../transport'
 import { stopPrefix } from '../location/consent'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { boxNews } from './boxes'
 import { createCues, type CueKind, type CueOutput } from './cues'
+import { moveNews, moveProblem, movesNow, type Move, type MovesNow } from './moves'
 import {
   announcement, edgeInfo, eliminationText, isEligible, isFirstBreak, isLive, isSealed, missedPlayMs, phaseKey,
   revealText, secondsLeft,
@@ -53,6 +54,11 @@ export interface MatchState {
   safeSeconds: number | null
   /** Hiders whose shields stopped this player, and for how many more seconds. */
   blocked: { seatId: string, seconds: number }[]
+  /** Snitching and taunts from this player's side. Null before the reveal and in a game without them. */
+  moves: MovesNow | null
+  /** The move on its way to the server. */
+  moving: Move | null
+  moveProblem: string | null
   /** Roles are out and this player has not had a chance to see them on the map view yet. */
   reveal: boolean
 }
@@ -124,6 +130,7 @@ export function createMatchController({
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', resuming: true, sound: 'off', vibration: false, announcement: '', awaySeconds: null,
     reveal: false, boxes: null, safeSeconds: null, blocked: [],
+    moves: null, moving: null, moveProblem: null,
   }
   const listeners = new Set<() => void>()
   let watch: ReturnType<WatchLobby> | undefined
@@ -148,13 +155,18 @@ export function createMatchController({
   let revealShown = false
   let revealSeen = read(revealKey)
   let lastKey: string | null = null
+  // The last reply's moves. The state holds what is still true of them.
+  let moves: Moves | null = null
+  // Kept after an unclear failure, so that a second press repeats the command instead of adding one.
+  let moveCommand: { key: string, requestId: string } | null = null
+  let problemUntil = 0
   const cues = createCues(cueOutput, ports.nowMs)
 
   function update(patch: Partial<MatchState>) {
     if (destroyed) return
     const changed = (Object.keys(patch) as (keyof MatchState)[]).some(key => {
       const next = patch[key]
-      return key === 'position' || key === 'boxes' || key === 'blocked'
+      return key === 'position' || key === 'boxes' || key === 'blocked' || key === 'moves'
         ? JSON.stringify(next) !== JSON.stringify(state[key])
         : next !== state[key]
     })
@@ -277,8 +289,11 @@ export function createMatchController({
       blocked: (boxes && 'blockedBy' in boxes && boxes.blockedBy || [])
         .flatMap(({ seatId, safeUntil }) => { const seconds = left(safeUntil); return seconds ? [{ seatId, seconds }] : [] }),
       secondsLeft: stale || !live ? null : secondsLeft(snapshot.deadline, ports.nowMs()),
+      moves: live ? movesNow(moves, left) : null,
+      ...(state.moveProblem && performance.now() > problemUntil ? { moveProblem: null } : {}),
     })
     if (!participating() || !visible || stale || !isLive(state.snapshot)) return
+    if (state.moves?.offer && !state.moving) cue('offer')
     if (health === 'weak' || health === 'stale' || health === 'timeout' || health === 'unavailable') cue('weak')
     const edge = edgeInfo({
       center: state.snapshot.settings.center, current: state.snapshot.currentZone,
@@ -341,14 +356,18 @@ export function createMatchController({
     if (reply.snapshot) accept(reply.snapshot)
     else if (!state.snapshot) return
     const boxes = 'boxes' in reply ? reply.boxes ?? null : null
-    const news = boxNews(before, boxes, state.snapshot)
-    if (news?.text) {
+    const box = boxNews(before, boxes, state.snapshot)
+    const nextMoves = 'moves' in reply ? reply.moves ?? null : null
+    const move = moveNews(moves, nextMoves, state.snapshot)
+    moves = nextMoves
+    const news = { text: [box?.text, move?.text].filter(Boolean).join(' '), cues: [box?.cue, ...move?.cues ?? []] }
+    if (news.text) {
       const text = [state.announcement !== said && state.announcement, news.text].filter(Boolean).join(' ')
       // Screen readers only speak a text that changed, and two sonar answers can be the same.
       update({ announcement: text === said ? text + '\u00a0' : text })
     }
     update({ boxes })
-    if (news?.cue && visible && participating()) cue(news.cue)
+    if (visible && participating()) news.cues.forEach(kind => { if (kind) cue(kind) })
     if (stale && visible) {
       stale = false
       if (hiddenAt !== null && isLive(state.snapshot) && isEligible(state.snapshot)) {
@@ -445,6 +464,35 @@ export function createMatchController({
     if (stop === command) update({ stopped: confirmed ? 'confirmed' : 'unconfirmed' })
   }
 
+  function problem(text: string) {
+    problemUntil = performance.now() + 6_000
+    update({ moveProblem: text })
+  }
+
+  async function play(move: Move, sound: TauntSound = 'laugh') {
+    // A player who stopped sharing may still answer an offer.
+    if (state.moving || !isLive(state.snapshot) || !isEligible(state.snapshot) || state.connection === 'gone') return
+    const key = move === 'taunt' ? move + sound : move
+    if (moveCommand?.key !== key) moveCommand = { key, requestId: createId() }
+    const input = { lobbyId, requestId: moveCommand.requestId }
+    update({ moving: move, moveProblem: null })
+    try {
+      const reply = await ports.transport.call('play_move_v1',
+        { input: move === 'taunt' ? { ...input, move, sound } : { ...input, move } })
+      moveCommand = null
+      if (destroyed) return
+      if (!reply.ok) problem(moveProblem(move, reply.code))
+      // After a hidden spell only the sync loop may say that the state is current.
+      else if (!stale) onReply(reply)
+    } catch (error) {
+      // The server did accept it: a newer sync only made the attached snapshot old.
+      if (error instanceof TransportError && error.code === 'SUPERSEDED') moveCommand = null
+      else problem(moveProblem(move, 'NETWORK'))
+    }
+    update({ moving: null })
+    if (!destroyed) void watch?.refresh()
+  }
+
   function onVisibility() {
     const next = visibility.visibilityState === 'visible'
     if (next === visible) return
@@ -513,6 +561,8 @@ export function createMatchController({
       wake?.setWanted(false)
       showReveal()
     },
+    /** Snitch, accept the catch, or taunt. */
+    play,
     retryWakeLock() { wake?.retry() },
     retryConnection() { void watch?.refresh() },
     retryResults() { void recover() },

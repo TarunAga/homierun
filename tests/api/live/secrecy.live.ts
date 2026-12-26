@@ -13,10 +13,10 @@ const places: Record<Move, [number, number]> = { tag: [0, 1], caught: [6, 5], ou
  * Plays round one from every seat with the same requests, the same GPS quality and different hidden truths.
  * Returns what each seat saw, with IDs replaced by positions so that matches can be compared.
  */
-async function play(moves: Move[], mysteryBoxes?: { lat: number, lng: number }[]) {
+async function play(moves: Move[], rules: { mysteryBoxes?: { lat: number, lng: number }[], snitch?: true, taunt?: true }) {
   freshQuota()
   const players = await guests(...names)
-  const { lobbyId } = await newLobby(players, { taggerCount: 2, ...(mysteryBoxes && { mysteryBoxes }) })
+  const { lobbyId } = await newLobby(players, { taggerCount: 2, ...rules })
   const { command, roles } = await startMatch(players, players.filter((_, i) => moves[i] === 'tag'))
   expect(names.map(name => roles.get(name))).toEqual(moves.map(move => move === 'tag' ? 'tagger' : 'hider'))
   const { matchId, settingsVersion, revision, roster } = await players[0]!.snapshot() as { matchId: string, revision: number, settingsVersion: number, roster: { seatId: string, name: string }[] }
@@ -64,7 +64,11 @@ async function play(moves: Move[], mysteryBoxes?: { lat: number, lng: number }[]
   const hidden = names.map(name => outcomes(lobbyId).get(name) ?? 'playing')
   for (const times of clocks) times.length = 0
   // One reading at the box each. Whoever is out by now has to collect like the others.
-  if (mysteryBoxes) await everyone('walking to a box', player => player.sync(fixAt(40), 1, open))
+  if (rules.mysteryBoxes) await everyone('walking to a box', player => player.sync(fixAt(40), 1, open))
+  if (rules.snitch) {
+    for (const move of ['snitch', 'accept'] as const) await everyone(move, player => player.call('play_move_v1', { lobbyId, move }))
+    await everyone('taunt', player => player.call('play_move_v1', { lobbyId, move: 'taunt', sound: 'laugh' }))
+  }
   await step('the same reading again', 1, second)
   await step('an older reading', 0, first)
   await everyone('full snapshot', player => player.sync(undefined, 1, null))
@@ -93,8 +97,11 @@ async function play(moves: Move[], mysteryBoxes?: { lat: number, lng: number }[]
 }
 
 it.each([
-  ['without mystery boxes', undefined], ['with a mystery box', [{ lat: 40 / 110_574, lng: 0 }]],
-])('answers every seat alike in round one, whatever its role and whatever happened, %s', async (_, boxes) => {
+  ['without optional rules', {}], ['with a mystery box', { mysteryBoxes: [{ lat: 40 / 110_574, lng: 0 }] }],
+  ['with snitching and taunts', { snitch: true as const, taunt: true as const }],
+])('answers every seat alike in round one, whatever its role and whatever happened, %s', async (_, rules) => {
+  const boxes = 'mysteryBoxes' in rules
+  const mindGames = 'snitch' in rules
   const next = random('secrecy')
   // Two taggers each time, since the settings are public.
   const games: Move[][] = [
@@ -105,16 +112,17 @@ it.each([
   ]
   const played = []
   for (const moves of games) {
-    const game = await play(moves, boxes)
+    const game = await play(moves, rules)
     // The games really differ under the surface.
     expect(game.hidden).toEqual(moves.map(move => ({ tag: 'playing', caught: 'caught', out: 'disqualified', safe: 'playing' })[move]))
     played.push(game)
   }
   const [quiet, ...others] = played as [typeof played[0], ...typeof played]
-  expect(quiet.seen[0]).toHaveLength(boxes ? 20 : 19)
+  expect(quiet.seen[0]).toHaveLength(boxes ? 20 : mindGames ? 22 : 19)
   // The script reaches every state that a phone can be told about.
   const all = quiet.seen[0]!.join('\n')
   expect(['"good"', '"weak"', '"off"', 'PHASE_CHANGED', 'INVALID_INPUT', 'NOT_MEMBER', '"snapshot":null'].filter(word => !all.includes(word))).toEqual([])
+  expect(all).not.toContain('"moves"')
   const box = [...all.matchAll(/"state":"(\w+)"/g)].map(match => match[1])
   expect([...new Set(box)]).toEqual(boxes ? ['none', 'held'] : [])
   for (const [i, game] of others.entries()) {
