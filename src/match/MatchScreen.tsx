@@ -8,7 +8,7 @@ import {
 import { createBrowserCueOutput, type CueOutput } from './cues'
 import {
   awayText, edgeDistanceText, edgeInfo, edgeWarnings, formatRadius, formatSeconds, isLive, isSealed,
-  outcomeText, phaseTitle, roundNumber, timerLabel, viewKind, type LiveSnapshot,
+  outcomeText, phaseTitle, resultText, roundNumber, timerLabel, viewKind, type LiveSnapshot,
 } from './view'
 import './match.css'
 
@@ -67,6 +67,24 @@ function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
     <p>{taggers.length === 1 ? 'Tagger' : 'Taggers'}: {taggers.map((member, index) =>
       <span key={member.seatId}>{index > 0 && ', '}<bdi className="match__name">{member.name}</bdi></span>)}</p>
   </section>
+}
+
+function Ended({ snapshot, onHome }: { snapshot: Exclude<MatchState['snapshot'], null>, onHome: () => void }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { heading.current?.focus() }, [])
+  const result = snapshot.phase === 'finished' ? resultText(snapshot.result) : null
+  const self = snapshot.phase === 'finished'
+    ? snapshot.roster.find(member => member.seatId === snapshot.selfSeatId) : undefined
+  return <>
+    <h1 ref={heading} tabIndex={-1}>{result ? result.title : 'Match cancelled'}</h1>
+    <p>{result ? result.detail : 'No winner was decided.'}</p>
+    {self && <p className="match__card">
+      {self.role === 'tagger' ? 'You were a tagger.' : `Your result: ${outcomeText[self.outcome]}`}
+    </p>}
+    <p>Location sharing has stopped.</p>
+    <Roster snapshot={snapshot} />
+    <button type="button" className="match__primary" onClick={onHome}>Back to home</button>
+  </>
 }
 
 function ZoneMap({ ports, snapshot, position, paused }: {
@@ -247,9 +265,6 @@ function Connected({
         <h1>Waiting to start</h1>
         <p>This match has not started yet.</p>
         <button type="button" className="match__primary" onClick={onHome}>Back to home</button>
-      </main> : <main className="match">
-        <h1>{phaseTitle(snapshot)}</h1>
-        <button type="button" className="match__primary" onClick={onHome}>Back to home</button>
-      </main>}
+      </main> : <main className="match"><Ended snapshot={snapshot} onHome={onHome} /></main>}
   </>
 }
