@@ -48,6 +48,8 @@ export function createLobbyController({
   /** Membership ended while a leave or cancel was still in flight. */
   let lost = false
   let moved = false
+  /** A notice raised by the watch, which the next good sync makes obsolete. */
+  let syncNotice = ''
   let readying: AbortController | undefined
   let state: LobbyState = {
     snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
@@ -90,13 +92,16 @@ export function createLobbyController({
     if (state.ended) return
     if (reply.ok) {
       if (state.connection !== 'online') set({ connection: 'online', notice: '' })
+      else if (syncNotice && state.notice === syncNotice) set({ notice: '' })
+      syncNotice = ''
       if (reply.snapshot) apply(reply.snapshot)
     } else if (reply.code === 'NOT_MEMBER' || reply.code === 'FORBIDDEN') {
       if (leaving) lost = true
       else end('not-member')
     } else if (reply.code !== 'STALE_VERSION' && reply.code !== 'PHASE_CHANGED') {
       // The watch refetches stale state by itself and honors retryAfterMs.
-      set({ notice: errorText(reply.code, 'lobby', reply.retryAfterMs) })
+      syncNotice = errorText(reply.code, 'lobby', reply.retryAfterMs)
+      set({ notice: syncNotice })
     }
   }
 

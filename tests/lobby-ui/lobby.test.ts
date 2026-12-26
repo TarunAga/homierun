@@ -286,3 +286,18 @@ describe('failed leave or cancel after losing membership', () => {
     expect(state().ended).toBe('not-member')
   })
 })
+
+describe('notices', () => {
+  it('clears a heartbeat error after the next good sync but keeps a command explanation', async () => {
+    const { server, controller, state } = await setup()
+    server.fail('sync_v1', 'RATE_LIMITED')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(state().notice).toContain('Too many attempts')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(state().notice).toBe('')
+    server.fail('start_match_v1', 'NOT_READY')
+    await controller.start()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(state().notice).toContain('Everyone needs to be ready')
+  })
+})
