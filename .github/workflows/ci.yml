@@ -30,6 +30,12 @@ jobs:
       - run: npm run build
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:e2e
+      - name: Test screens against synthetic games
+        run: |
+          for config in tests/*-ui/playwright.config.ts; do
+            [ -e "$config" ] || continue
+            npx --no-install playwright test --config "$config"
+          done
 
   database:
     runs-on: ubuntu-latest
