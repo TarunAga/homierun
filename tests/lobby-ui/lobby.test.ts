@@ -242,6 +242,29 @@ describe('stopping and readying again', () => {
     expect(state().busy).toBeNull()
   })
 
+  it('withdraws a stop still in flight once the player readies again', async () => {
+    const at = now()
+    const { server, controller, state } = await member()
+    const call = vi.spyOn(server.transport, 'call')
+    const release = server.hold('stop_tracking_v1')
+    const stopping = controller.stopSharing()
+    const readied = controller.ready(at())
+    const signal = call.mock.calls.find(([name]) => name === 'stop_tracking_v1')?.[2]
+    expect(signal?.aborted).toBe(true)
+    expect(await readied).toBe(true)
+    release()
+    expect(await stopping).toBe(false)
+    expect(state().stopUnsent).toBe(false)
+    expect(state().notice).toBe('')
+    // The next stop is a separate request, even though the first one settled late.
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await controller.stopSharing()
+    await controller.stopSharing()
+    const [first, second, third] = server.sent('stop_tracking_v1')
+    expect(second!.requestId).not.toBe(first!.requestId)
+    expect(third!.requestId).toBe(second!.requestId)
+  })
+
   it('always readies with the fix just offered, under a new requestId', async () => {
     const at = now()
     const { server, controller } = await member()

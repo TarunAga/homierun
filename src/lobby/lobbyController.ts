@@ -51,6 +51,7 @@ export function createLobbyController({
   /** A notice raised by the watch, which the next good sync makes obsolete. */
   let syncNotice = ''
   let readying: AbortController | undefined
+  let stopping: AbortController | undefined
   let state: LobbyState = {
     snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
     busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false,
@@ -153,6 +154,9 @@ export function createLobbyController({
 
   /** Sharing again is new consent, so a later Stop must be a new request. */
   function sharingAgain() {
+    // A retry landing after this point would withdraw a player who has consented again.
+    stopping?.abort()
+    stopping = undefined
     runner.forget('stop_tracking_v1')
     if (state.stopUnsent) set({ stopUnsent: false })
   }
@@ -208,7 +212,9 @@ export function createLobbyController({
       runner.forget('set_ready_v1')
       watch?.discardFixes()
       set({ stopUnsent: false, notice: '' })
-      const outcome = await runner.run('', 'stop_tracking_v1', () => ({ lobbyId }))
+      const attempt = stopping ??= new AbortController()
+      const outcome = await runner.run('', 'stop_tracking_v1', () => ({ lobbyId }), attempt.signal)
+      if (attempt.signal.aborted) return false
       const sent = settle(outcome, 'lobby')
       set({ stopUnsent: !sent })
       return sent
