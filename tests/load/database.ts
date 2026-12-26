@@ -6,6 +6,7 @@ import type { LockWait } from './metrics'
 import { checkDockerHost, Refusal } from './target'
 
 const sampler = 'homierun-load-sampler'
+const holder = 'homierun-load-hold'
 export const lockSampleMs = 50
 
 /** The parts of a child process that are used here, so that tests can stand in for Docker. */
@@ -78,8 +79,7 @@ export class Database {
   private readonly container: string
   private readonly children: Process[] = []
   /** By transaction. A pooled connection serves many requests, but each request is one transaction. */
-  private readonly open = new Map<string, { start: number; last: number; type: string }>()
-  private readonly holds: { from: number; to: number }[] = []
+  private readonly open = new Map<string, { start: number; last: number; type: string; held: boolean }>()
   private ticks: Tick[] = []
   private processor = new Map<string, number[]>()
 
@@ -157,12 +157,11 @@ export class Database {
       from game.lobbies l where l.id = any (${list(ids)});`)
   }
 
-  /** Keeps one lobby busy, so that its phones have to queue. Its waits are left out of the budget. */
+  /** Keeps one lobby busy, so that its phones have to queue. Only requests that queue behind it leave the budget. */
   async hold(lobby: string, seconds: number) {
-    const lines = (await this.query(`select extract(epoch from clock_timestamp()); begin;
+    const lines = (await this.query(`set application_name = '${holder}'; begin;
       select 'locked' from game.lobbies where id = any (${list([lobby])}) for update;
-      select pg_sleep(${seconds}); commit; select extract(epoch from clock_timestamp());`)).split('\n')
-    this.holds.push({ from: Number(lines[0]), to: Number(lines.at(-1)) })
+      select pg_sleep(${seconds}); commit;`)).split('\n')
     return lines.includes('locked')
   }
 
@@ -184,12 +183,18 @@ export class Database {
     this.children.push(locks)
     this.guard(locks, 'The lock sampler', lost)
     this.lines(locks, line => this.tick(line))
-    locks.stdin.end(`select extract(epoch from clock_timestamp()),
+    // Requests queue behind each other, so follow the chain from the session that holds the lock on purpose.
+    locks.stdin.end(`with recursive waiting as materialized (
+      select virtualtransaction, pid, waitstart, locktype, pg_blocking_pids(pid) as blockers
+        from pg_locks where not granted and waitstart is not null),
+      held(pid) as (select pid from pg_stat_activity where application_name = '${holder}'
+        union select w.pid from waiting w join held h on h.pid = any (w.blockers))
+      select extract(epoch from clock_timestamp()),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'
         and state = 'active'),
-      (select coalesce(json_agg(json_build_array(virtualtransaction, extract(epoch from waitstart), locktype)), '[]')
-        from pg_locks where not granted and waitstart is not null) \\watch i=${lockSampleMs / 1000}\n`)
+      (select coalesce(json_agg(json_build_array(virtualtransaction, extract(epoch from waitstart), locktype,
+        pid in (select pid from held))), '[]') from waiting) \\watch i=${lockSampleMs / 1000}\n`)
 
     const containers = ['db', 'rest', 'auth', 'kong'].map(part => `supabase_${part}_${this.project}`)
     const stats = this.launch('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}', ...containers])
@@ -226,11 +231,11 @@ export class Database {
     if (!waits?.startsWith('[')) return
     const at = Number(now)
     this.ticks.push({ at, connections: Number(connections), active: Number(active) })
-    for (const [transaction, start, type] of JSON.parse(waits) as [string, number, string][]) {
+    for (const [transaction, start, type, held] of JSON.parse(waits) as [string, number, string, boolean][]) {
       // A request can queue for the row and then for its owner. Count both, and the time between, as one wait.
       const known = this.open.get(transaction)
-      if (known) known.last = at
-      else this.open.set(transaction, { start, last: at, type })
+      if (known) Object.assign(known, { last: at, held: known.held || held })
+      else this.open.set(transaction, { start, last: at, type, held })
     }
   }
 
@@ -241,11 +246,10 @@ export class Database {
   async drain(from: number, to: number) {
     // The last samples can still be on their way.
     for (let i = 0; i < 20 && (this.ticks.at(-1)?.at ?? 0) < to; i++) await new Promise(done => setTimeout(done, 100))
-    const held = (start: number) => this.holds.some(hold => start >= hold.from - 0.1 && start <= hold.to + 0.1)
     const ticks = this.ticks.filter(({ at }) => at >= from && at <= to)
     const edges = [from, ...ticks.map(({ at }) => at), to]
     const sampling: Sampling = {
-      waits: [...this.open.values()].filter(({ start }) => start >= from && start <= to && !held(start))
+      waits: [...this.open.values()].filter(({ start, held }) => start >= from && start <= to && !held)
         .map(({ start, last, type }) => ({ ms: Math.max(0, last - start) * 1000, type })),
       coverage: ticks.length / Math.max(1, (to - from) * 1000 / lockSampleMs),
       gaps: edges.slice(1).map((at, i) => (at - edges[i]!) * 1000).filter(gap => gap > usualGapMs),

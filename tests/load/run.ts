@@ -8,6 +8,7 @@ import { exitCode, judge, verdict, type Check, type StageFacts } from './budget'
 import { Database, lockSampleMs } from './database'
 import { applyPressure, playGame, settings, type GameResult, type GameSettings } from './game'
 import { refresh, signUp, type Guest } from './guests'
+import type { GameLedger } from './ledger'
 import { percentiles, summarize, type RequestRecord } from './metrics'
 import { createWire, networkDelayMs, pause, Phone, seeded, ServerClock, until, type World } from './phone'
 import { chooseTarget, guardFetch, refuseProxy, Refusal, verifyAddress } from './target'
@@ -297,8 +298,8 @@ export async function main(args: readonly string[]): Promise<number> {
     const teams = Array.from({ length: stage.lobbies }, (_, i) => phones.slice(i * stage.players, (i + 1) * stage.players))
     let ready = 0
     let settled = 0
-    let begin = 0
     let dropped: Phone[] = []
+    const running: GameLedger[] = []
     let reconnected = false
     let wave: Promise<void> | undefined
     let pressure: Awaited<ReturnType<typeof applyPressure>> | undefined
@@ -336,12 +337,15 @@ export async function main(args: readonly string[]): Promise<number> {
                 ready++
                 waiting = false
                 await until(() => ready + settled === teams.length, 60_000, 'all lobbies are ready').catch(() => {})
-                begin ||= performance.now()
               },
               onStart: ledger => {
+                running.push(ledger)
                 if (index !== 0) return
                 wave = dropOut(ledger.roundOneEndsAt ?? 0, stage.first.roundSeconds[0]! * 1000)
-                applyPressure(world, extra, twoRounds, db && (id => db.hold(id, 2.5)), track)
+                applyPressure(world, extra, twoRounds, db && {
+                  lock: (id, seconds) => db.hold(id, seconds),
+                  deadlines: () => running.flatMap(({ moments }) => moments),
+                }, track)
                   .then(outcome => { pressure = outcome; outcome.problems.forEach(violation) })
                   .catch(error => problem(`Pressure: ${(error as Error).message}`))
               },

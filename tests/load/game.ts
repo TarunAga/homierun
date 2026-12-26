@@ -175,6 +175,15 @@ Promise<GameResult> {
   return result
 }
 
+/** The first moment from now on with no deadline from `before` ms earlier to `after` ms later. */
+export function quietMoment(now: number, deadlines: readonly number[], before: number, after: number) {
+  let moment = now
+  for (const deadline of [...deadlines].sort((a, b) => a - b)) {
+    if (deadline > moment - before && deadline < moment + after) moment = deadline + before
+  }
+  return moment
+}
+
 export interface PressureResult { refused: boolean; throttled: boolean; held: boolean; problems: string[] }
 
 /**
@@ -182,7 +191,7 @@ export interface PressureResult { refused: boolean; throttled: boolean; held: bo
  * the server until the throttle answers, and its row is locked for a while. The other games carry on beside it.
  */
 export async function applyPressure(world: World, phones: Phone[], options: GameSettings,
-  hold: ((lobbyId: string) => Promise<boolean>) | null, onLobby: (lobbyId: string) => void): Promise<PressureResult> {
+  hold: { lock(lobbyId: string, seconds: number): Promise<boolean>; deadlines(): number[] } | null, onLobby: (lobbyId: string) => void): Promise<PressureResult> {
   const ledger = new GameLedger()
   const result: PressureResult = { refused: false, throttled: false, held: false, problems: [] }
   const [leader, , noisy] = phones as [Phone, Phone, Phone]
@@ -205,7 +214,11 @@ export async function applyPressure(world: World, phones: Phone[], options: Game
     if (leader.snapshot?.phase !== 'waiting') result.problems.push('A refused start changed the lobby')
 
     if (hold) {
-      result.held = await hold(lobbyId)
+      // Away from every deadline of the real games, whose own waits must stay in the budget.
+      const seconds = 2.5
+      const now = world.clock.at()
+      await pause(quietMoment(now, hold.deadlines(), 5000, seconds * 1000 + 3000) - now)
+      result.held = await hold.lock(lobbyId, seconds)
       // Everyone who queued must be answered as usual afterwards.
       const reply = await leader.command('sync_v1', () => ({ lobbyId, knownRevision: null, roundIndex: null }))
       if (!reply.ok && reply.code !== 'STALE_VERSION') result.problems.push('The lobby did not recover after a held lock')

@@ -32,7 +32,7 @@ describe('the local database', () => {
 })
 
 describe('the lock sampler', () => {
-  const tick = (at: number, waits: [string, number, string][] = []) => [at, 10, 1, JSON.stringify(waits)].join('|')
+  const tick = (at: number, waits: [string, number, string, boolean?][] = []) => [at, 10, 1, JSON.stringify(waits)].join('|')
 
   it('keeps requests on one pooled connection apart', async () => {
     const db = new Database('test', fakeDocker(() => '').launch)
@@ -54,6 +54,15 @@ describe('the lock sampler', () => {
     db.tick(tick(1000.1))
     const { sampling } = await db.drain(999.95, 1000.1)
     expect(sampling.waits).toEqual([{ ms: expect.closeTo(70, 0), type: 'tuple' }])
+  })
+
+  it('leaves out only the requests behind the lock that is held on purpose', async () => {
+    const db = new Database('test', fakeDocker(() => '').launch)
+    // Both wait at the same time. The second is an ordinary game that happens to be slow.
+    db.tick(tick(1000, [['3/7', 999.98, 'tuple', false], ['4/1', 999.99, 'transactionid', false]]))
+    db.tick(tick(1000.05, [['3/7', 999.98, 'tuple', true], ['4/1', 999.99, 'transactionid', false]]))
+    const { sampling } = await db.drain(999.95, 1000.05)
+    expect(sampling.waits).toEqual([{ ms: expect.closeTo(60, 0), type: 'transactionid' }])
   })
 
   it('measures its own silence, also at both ends', async () => {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { snapshots } from '../fixtures/snapshots'
 import type { Guest } from './guests'
+import { quietMoment } from './game'
 import { GameLedger } from './ledger'
 import type { Group, RequestRecord } from './metrics'
 import { createWire, Phone, ServerClock, type World } from './phone'
@@ -111,6 +112,13 @@ describe('a simulated phone', () => {
     await connect(answer({ ok: false, code: 'PHASE_CHANGED' })).command('sync_v1', () => sync)
     expect(JSON.stringify(records)).not.toContain('secret-token')
   })
+})
+
+it('holds the lock away from every deadline', () => {
+  // The trial: dispersal ends at 17 s, round one at 47 s. The refused start is over at 16.3 s.
+  expect(quietMoment(16_300, [17_000, 47_000, 62_000], 5000, 5500)).toBe(22_000)
+  expect(quietMoment(23_000, [17_000, 47_000, 62_000], 5000, 5500)).toBe(23_000)
+  expect(quietMoment(42_000, [47_000, 52_000, 17_000], 5000, 5500)).toBe(57_000)
 })
 
 describe('the session of a simulated phone', () => {
