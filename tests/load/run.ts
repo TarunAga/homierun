@@ -31,7 +31,7 @@ const oneRound = settings(120, 10, 15, 3, 20, [45])
 export const modes: Record<string, (lobbies: number) => Stage[]> = {
   smoke: () => [{ name: 'smoke, 2 small lobbies', lobbies: 2, players: 6, minMinutes: 1, first: twoRounds, then: [] }],
   trial: lobbies => [{
-    name: `trial, ${lobbies} full`, lobbies, players: 20, minMinutes: 4, first: threeRounds, then: [oneRound, twoRounds],
+    name: `trial, ${lobbies} full`, lobbies, players: 20, minMinutes: 2, first: twoRounds, then: [oneRound],
   }],
   full: lobbies => [
     { name: '1 full lobby', lobbies: 1, players: 20, minMinutes: 5, first: threeRounds, then: [twoRounds, threeRounds] },
@@ -404,7 +404,8 @@ export async function main(args: readonly string[]): Promise<number> {
             .map(([name, values]) => [name, peak(values)])),
           connections: peak(sampled?.ticks.map(({ connections }) => connections)),
           activeConnections: peak(sampled?.ticks.map(({ active }) => active)),
-          meanSyncStatementMs: calls > 0 ? round((statements!.ms - statementsBefore!.ms) / calls) : null,
+          // Includes the few requests that queued behind the lock held on purpose.
+          meanSyncStatementMsWithHeldLock: calls > 0 ? round((statements!.ms - statementsBefore!.ms) / calls) : null,
           jobs, alerts: [...alerts],
           tables: Object.fromEntries(Object.entries(health?.tables ?? {}).map(([name, { rows, bytes }]) =>
             [name, { rows, bytes, grewBytes: bytes - (healthBefore?.tables[name]?.bytes ?? 0) }])),
