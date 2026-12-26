@@ -286,6 +286,8 @@ export function createMatchController({
     stopInFlight = false
     // The player may have chosen to share again while this was in flight.
     if (stopRequest === requestId) update({ stopped: confirmed ? 'confirmed' : 'unconfirmed' })
+    // A newer withdrawal that had to wait goes out now, under its own ID.
+    else if (stopRequest) void sendStop()
   }
 
   function onVisibility() {

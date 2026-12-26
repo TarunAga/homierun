@@ -33,15 +33,16 @@ function setup({ storage, permission = 'granted' }: {
     enableSound: vi.fn(async () => true), disableSound: vi.fn(),
     beep: vi.fn(() => true), vibrate: vi.fn(() => true),
   } satisfies CueOutput
-  const call = vi.fn(async (name: string): Promise<RpcResponse> => {
+  const call = vi.fn(async (name: string, request?: unknown): Promise<RpcResponse> => {
     void name
+    void request
     return { ok: true, serverNow: new Date().toISOString(), revision: null, deadline: null,
       tracking: null, snapshot: null }
   })
   const controller = createMatchController({
     lobbyId,
     ports: {
-      transport: { ensureSession: async () => {}, call: name => call(name) },
+      transport: { ensureSession: async () => {}, call: (name, request) => call(name, request) },
       location: {
         permission: async () => permission,
         start(fix, change) {
@@ -183,6 +184,40 @@ describe('location lifecycle', () => {
     expect(values.size).toBe(0)
   })
 
+  const stopIds = (calls: unknown[][]) =>
+    calls.map(([, request]) => (request as { input: { requestId: string } }).input.requestId)
+
+  it('gives every new withdrawal its own requestId after a lost reply, and reuses it only to retry', async () => {
+    const app = await live()
+    app.call.mockRejectedValueOnce(new Error('reply lost')).mockRejectedValueOnce(new Error('reply lost'))
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(0)
+    await app.receive(snapshots.sealed)
+    app.controller.shareLocation()
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(0)
+    const [first, retry, second] = stopIds(app.call.mock.calls)
+    expect(retry).toBe(first)
+    expect(second).not.toBe(first)
+  })
+
+  it('sends a later withdrawal as soon as an earlier one still in flight settles', async () => {
+    const app = await live()
+    let lose = () => {}
+    app.call.mockImplementationOnce(() => new Promise<RpcResponse>((_resolve, reject) => {
+      lose = () => reject(new Error('reply lost'))
+    }))
+    app.controller.stopSharing()
+    app.controller.shareLocation()
+    app.controller.stopSharing()
+    expect(app.call).toHaveBeenCalledTimes(1)
+    lose()
+    await vi.advanceTimersByTimeAsync(0)
+    const [first, second] = stopIds(app.call.mock.calls)
+    expect(second).not.toBe(first)
+    expect(app.controller.getState().stopped).toBe('confirmed')
+  })
+
   it('handles a permission revoked mid-match and recovers on a new tap', async () => {
     const app = await live()
     app.location.change!('denied')
@@ -265,7 +300,7 @@ describe('unavailable games', () => {
     app.loop.options!.onReply({ ok: false, code: 'NOT_MEMBER' })
     await vi.advanceTimersByTimeAsync(0)
     expect(app.location.running).toBe(0)
-    expect(app.call).toHaveBeenCalledWith('resume_v1')
+    expect(app.call).toHaveBeenCalledWith('resume_v1', expect.anything())
     expect(app.controller.getState()).toMatchObject({ connection: 'ok', snapshot: { phase: 'finished' } })
   })
 })
