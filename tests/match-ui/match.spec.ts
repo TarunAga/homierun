@@ -584,6 +584,13 @@ test('danger sense and sonar speak up in Pocket Mode', async ({ page }, info) =>
   await enter(page)
   const card = pocket(page).getByRole('region', { name: 'Mystery box' })
   await expect(card).toContainText('Quiet right now')
+  await page.evaluate(() => {
+    window.harness.boxes({ own: { state: 'open', power: 'danger', near: false } }, 'weak')
+  })
+  await expect(card).toContainText('It needs a good GPS reading')
+  await page.evaluate(() => { window.harness.offline(true) })
+  await expect(card).toContainText('Not working without a connection')
+  await page.evaluate(() => { window.harness.offline(false) })
   await page.evaluate(() => { window.harness.boxes({ own: { state: 'open', power: 'danger', near: true } }) })
   await expect(card).toContainText('A tagger is near')
   expect(await cues(page)).toContain('vibrate:300,100,300,100,300')
@@ -592,5 +599,35 @@ test('danger sense and sonar speak up in Pocket Mode', async ({ page }, info) =>
   await expect(card).toContainText('The nearest hider is within 50 m')
   await page.evaluate(() => { window.harness.boxes({ own: { state: 'open', power: 'sonar', pulse: 41, withinM: null } }) })
   await expect(card).toContainText('No hider found within 200 m')
-  expect(await cues(page)).toContain('vibrate:150,100,150')
+  expect(await cues(page)).toContain('vibrate:80,80,80,80,80,80,80')
+})
+
+test('marks mystery boxes on the map until one is held', async ({ page }, info) => {
+  await page.route('https://api.maptiler.com/**', route => route.request().url().includes('style.json')
+    ? route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { version: 8, sources: {},
+      layers: [{ id: 'park', type: 'background', paint: { 'background-color': '#2a4d41' } }] } })
+    : route.abort())
+  await open(page, { map: '1', patch: boxed(snapshots.sealed.settings), boxes: '{"own":{"state":"none"}}' })
+  const canvas = page.locator('canvas.maplibregl-canvas')
+  await expect(canvas).toBeVisible()
+  /** Pixels in the colour of a box marker. */
+  const yellow = async () => {
+    const png = (await canvas.screenshot()).toString('base64')
+    return page.evaluate(async data => {
+      const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob())
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d')!
+      context.drawImage(image, 0, 0)
+      const { data: pixels } = context.getImageData(0, 0, image.width, image.height)
+      let count = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (Math.abs(pixels[i]! - 255) + Math.abs(pixels[i + 1]! - 212) + Math.abs(pixels[i + 2]! - 92) < 12) count++
+      }
+      return count
+    }, png)
+  }
+  // A dot with a radius of 9 pixels covers about 254.
+  await expect.poll(yellow, { timeout: 20_000 }).toBeGreaterThan(150)
+  await canvas.screenshot({ path: info.outputPath('box-map.png') })
+  await page.evaluate(() => { window.harness.boxes({ own: { state: 'held' } }) })
+  await expect.poll(yellow).toBe(0)
 })

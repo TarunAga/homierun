@@ -437,7 +437,7 @@ test('the leader places mystery boxes, and the lobby explains them', async ({ pa
   const size = (await sketch.boundingBox())!
   await sketch.click({ position: { x: size.width * 0.65, y: size.height * 0.5 } })
   await sketch.click({ position: { x: size.width * 0.95, y: size.height * 0.5 } })
-  await expect(page.getByText('Box 2 must be at least 20 m inside the first zone.')).toBeVisible()
+  await expect(page.getByText(/Box 2 is too close to the edge/)).toBeVisible()
   await page.getByRole('button', { name: 'Undo box' }).click()
   await expect(page.getByRole('img', { name: 'Sketch with 1 mystery box' })).toBeVisible()
   await page.screenshot({ path: info.outputPath('boxes-editor.png'), fullPage: true })

@@ -36,6 +36,7 @@ set((params.get('phase') ?? 'sealed') as Name, JSON.parse(params.get('patch') ??
 const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, watchesCleared: 0, lockRequests: 0, locks: 0 }
 const cues: string[] = []
 let boxes = JSON.parse(params.get('boxes') ?? 'null') as Boxes | null
+let boxTracking: 'good' | 'weak' = 'good'
 let online = true
 let errorCode: 'NOT_MEMBER' | null = null
 let resultsOnline = true
@@ -61,7 +62,7 @@ const transport: Transport = {
     }
     if (name === 'sync_v1') counts.syncs++
     const reply = leak(await fixtures.call(name, request, signal))
-    return boxes && reply.ok ? responseSchema.parse({ ...reply, boxes, tracking: 'good' }) : reply
+    return boxes && reply.ok ? responseSchema.parse({ ...reply, boxes, tracking: boxTracking }) : reply
   },
 }
 
@@ -149,7 +150,7 @@ let unmount = () => {}
 const harness = {
   unmount() { unmount() },
   counts, cues, set, gps, emit,
-  boxes(next: Boxes) { boxes = next },
+  boxes(next: Boxes, tracking: 'good' | 'weak' = 'good') { boxes = next; boxTracking = tracking },
   advance(ms: number) { advanced += ms },
   offline(value: boolean) { online = !value },
   error(code: typeof errorCode) { errorCode = code },

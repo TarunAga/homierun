@@ -6,6 +6,7 @@ import type { LiveSnapshot } from './view'
 export function BoxStatus({ state, snapshot }: { state: MatchState, snapshot: LiveSnapshot }) {
   const status = boxStatus({
     snapshot, boxes: state.boxes, position: state.position, safeSeconds: state.safeSeconds,
+    blocked: state.blocked, connected: state.connection === 'ok' && !state.resuming,
     tracked: state.serverTracking === 'good',
   })
   if (!status) return null

@@ -97,7 +97,7 @@ Use UTC timestamps and half-open intervals `[start, end)`. At a deadline the nex
 | Opening | Boxes open at the reveal. A tagger gets **Sonar**. A hider gets **Shield** or **Danger sense** with equal chance. The phone tells its owner only. An eliminated player gets nothing. |
 | Shield | Blocks the first catch after the reveal by itself. The hider then cannot be caught for 30 seconds. Both phones are told. It does not help outside the zone. |
 | Danger sense | Warns while a tagger is within the catch distance plus 50 m. |
-| Sonar | 30 seconds into every round, and every 60 seconds after that, gives the distance to the nearest hider still in play as within 50, 100 or 200 m, or says that none is within 200 m. |
+| Sonar | 30 seconds into every round, and every 60 seconds after that, gives the distance to the nearest hider still in play as within 50, 100 or 200 m, or says that none is within 200 m. A round of 30 seconds is too short for it. |
 
 Every power works without a tap, because phones are in pockets. Powers use readings that are at most 10 seconds old and accurate enough to score. The numbers are starting values for the [field protocol](#field-protocol).
 

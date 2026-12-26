@@ -89,7 +89,7 @@ select is(pg_temp.meet(4, 370, 2), 'none', 'The shield takes the catch');
 select is(scoring_test.sync(4, 1, 374, null, 2) -> 'boxes' -> 'own', jsonb_build_object('state', 'open', 'power', 'shield',
   'usedOn', clock_test.seat(4, 2), 'safeUntil', game.wire_time(clock_test.at(4, 403))), 'The hider is told');
 select is(scoring_test.sync(4, 2, 374, null, 2) -> 'boxes', jsonb_build_object('own', '{"state":"none"}'::jsonb, 'blockedBy',
-  jsonb_build_object('seatId', clock_test.seat(4, 1), 'safeUntil', game.wire_time(clock_test.at(4, 403)))), 'So is the tagger');
+  jsonb_build_array(jsonb_build_object('seatId', clock_test.seat(4, 1), 'safeUntil', game.wire_time(clock_test.at(4, 403))))), 'So is the tagger');
 select is(scoring_test.sync(4, 3, 374, null, 2) -> 'boxes', '{"own":{"state":"none"}}', 'Nobody else is');
 select is(pg_temp.meet(4, 380, 2), 'none', 'Safe within the 30 seconds');
 select is(pg_temp.meet(4, 399, 2), 'none', 'Evidence from the safe time does not count');
@@ -104,6 +104,24 @@ select game.advance(clock_test.lobby(22), clock_test.at(22, 360));
 select pg_temp.at(22, i, 370, 0, 2) from generate_series(2, 3) i; select pg_temp.at(22, 1, 370, 10, 2);
 select pg_temp.at(22, i, 373, 0, 2) from generate_series(2, 3) i; select pg_temp.at(22, 1, 373, 10, 2);
 select is(scoring_test.outcomes(22), null, 'One shield holds against both taggers');
+select is((select used_on from game.boxes where seat_id = clock_test.seat(22, 1)), clock_test.seat(22, 2), 'The first tagger spent it');
+select is(scoring_test.sync(22, i, 374, null, 2) -> 'boxes' ? 'blockedBy', i = 2, format('Tagger %s hears of it: %s', i, i = 2))
+  from generate_series(2, 3) i;
+
+-- Two shields against one tagger. A hider who leaves the zone is out, whatever the shield.
+select pg_temp.at(10, i, 40, 60), pg_temp.power(10, i, 'shield') from unnest('{1,3}'::integer[]) i;
+select game.advance(clock_test.lobby(10), clock_test.at(10, 360));
+select pg_temp.at(10, i, s, 10, 2) from unnest('{370,373}'::numeric[]) s, unnest('{1,3}'::integer[]) i;
+select pg_temp.at(10, 2, 371, 0, 2), pg_temp.at(10, 2, 374, 0, 2);
+select pg_temp.at(10, i, 375, 10, 2) from unnest('{1,3}'::integer[]) i;
+select is((select array_agg(b.value ->> 'seatId' order by 1) from jsonb_array_elements(
+    scoring_test.sync(10, 2, 376, null, 2) #> '{boxes,blockedBy}') b(value)),
+  array[clock_test.seat(10, 1), clock_test.seat(10, 3)]::text[], 'The tagger hears of both');
+select pg_temp.at(10, 1, 380, 190, 2), pg_temp.at(10, 1, 383, 190, 2);
+select is(scoring_test.outcomes(10), '01 disqualified', 'Out while the safe time lasts');
+select is((select array_agg(b.value ->> 'seatId') from jsonb_array_elements(
+    scoring_test.sync(10, 2, 384, null, 2) #> '{boxes,blockedBy}') b(value)),
+  array[clock_test.seat(10, 3)]::text[], 'And no longer called safe');
 
 -- The shield does nothing outside the zone, whose radius is 170 m here.
 select pg_temp.at(5, 1, 40, 60), pg_temp.power(5, 1, 'shield');
@@ -133,18 +151,28 @@ select is(pg_temp.at(8, 2, 391, 0, 2) -> 'boxes' -> 'own', '{"state":"open","pow
 select pg_temp.at(8, 1, 440, 150, 2), pg_temp.at(8, 3, 440, 90, 2);
 select is(pg_temp.at(8, 2, 441, 0, 2) -> 'boxes' #>> '{own,withinM}', '50', 'It says nothing new between pulses');
 select is(scoring_test.sync(8, 2, 455, null, 2) -> 'boxes' #>> '{own,pulse}', '40', 'A pulse waits for an own reading');
-select is(pg_temp.at(8, 2, 449 + 1, 0, 2) is not null, true, 'Late readings are ignored');
-select pg_temp.at(8, 3, 456, 90, 2);
-select is(pg_temp.at(8, 2, 457, 0, 2) -> 'boxes' -> 'own', '{"state":"open","power":"sonar","pulse":41,"withinM":100}', 'The next pulse looks again');
+select pg_temp.at(8, 3, 456, 120, 2);
+select is(pg_temp.at(8, 2, 457, 0, 2) -> 'boxes' -> 'own', '{"state":"open","power":"sonar","pulse":41,"withinM":200}', 'The next pulse looks again');
 select is(pg_temp.at(8, 2, 515, 0, 2) -> 'boxes' -> 'own', '{"state":"open","power":"sonar","pulse":42,"withinM":null}', 'Old hider readings do not count');
 select is(scoring_test.sync(8, 2, 601, null, null) -> 'boxes' #>> '{own,pulse}', '42', 'A break keeps the last answer');
+select game.advance(clock_test.lobby(8), clock_test.at(8, 630));
+select is(scoring_test.sync(8, 2, 640, null, 3) #>> '{snapshot,roundIndex}', '3', 'Round three');
+select is(scoring_test.sync(8, 2, 640, null, 3) -> 'boxes' -> 'own', '{"state":"open","power":"sonar","pulse":null,"withinM":null}', 'A new round forgets the last answer');
 -- A hider who is out no longer counts.
 select pg_temp.at(9, 2, 40, 60), game.advance(clock_test.lobby(9), clock_test.at(9, 360));
 select is(pg_temp.meet(9, 370, 2), '01 caught', 'Without a shield the catch counts');
 select pg_temp.at(9, 4, 390, 80, 2);
 select is(pg_temp.at(9, 2, 391, 0, 2) -> 'boxes' #>> '{own,withinM}', '100', 'Sonar skips a caught hider');
 
+-- Whoever stops sharing may come back, so the box stays and still opens.
+select pg_temp.at(11, 1, 40, 60), scoring_test.stop(11, 1, 42, 1);
+select is(scoring_test.sync(11, 1, 43) -> 'boxes', '{"own":{"state":"held"}}', 'Stop sharing changes nothing to see');
+select is(scoring_test.sync(11, 1, 335, null, null) -> 'boxes' #>> '{own,state}', 'open', 'Stopping is not being out');
+
 -- The end
+set local role postgres;
+delete from game.lobbies where id = clock_test.lobby(4);
+select is((select count(*) from game.boxes where seat_id = clock_test.seat(4, 1)), 0::bigint, 'A used shield goes with the lobby');
 select is(scoring_test.sync(9, 1, 2000, null, null) ? 'boxes', false, 'No boxes in a finished game');
 select is(has_table_privilege('authenticated', 'game.boxes', 'select'), false, 'Players cannot read the table');
 select is(has_function_privilege('authenticated', p.oid, 'execute'), false, p.proname || ' is private')

@@ -25,11 +25,14 @@ it('takes 1 to 10 boxes in a game of two rounds or more', () => {
 
 it('refuses an open box or a blocked catch before the reveal', () => {
   const sealed = boxed(snapshots.sealed)
+  const blockedBy = [{ seatId: sealed.selfSeatId, safeUntil: sealed.deadline }]
   expect(reply(sealed, held)).toBe(true)
   expect(reply(sealed, shield)).toBe(false)
   expect(reply(sealed, { ...held, blockedBy: undefined, power: 'shield' })).toBe(false)
-  expect(reply(sealed, { own: { state: 'none' }, blockedBy: { seatId: sealed.selfSeatId, safeUntil: sealed.deadline } })).toBe(false)
+  expect(reply(sealed, { own: { state: 'none' }, blockedBy })).toBe(false)
   expect(reply(boxed(snapshots.active), shield)).toBe(true)
+  expect(reply(boxed(snapshots.active), { own: { state: 'none' }, blockedBy })).toBe(true)
+  expect(reply(boxed(snapshots.active), { own: { state: 'none' }, blockedBy: [] })).toBe(false)
   expect(reply(boxed(snapshots.active), held)).toBe(false)
 })
 

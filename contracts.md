@@ -38,7 +38,8 @@ W11 creates the real providers once per page in [src/app/game.ts](src/app/game.t
 
 - `settings.mysteryBoxes` is a list of 1–10 `{ lat, lng }`. The key is absent without boxes, in requests and in snapshots. The server refuses a box that is not 20 m inside the first zone.
 - `boxes` is a new field of the reply envelope while such a game is being played. It is not part of the snapshot, because it changes without a new public revision. `boxes.own` describes the caller's own box. Before the reveal it is only `none` or `held`, and the client schema refuses anything more.
-- `boxes.blockedBy` names the hider whose shield just stopped the caller's catch, for as long as that hider is safe.
+- `boxes.blockedBy` lists the hiders whose shields just stopped a catch by the caller, each for as long as that hider is safe and still in play. The key is absent when there is none.
+- `boxes.own.pulse` is null until the first sonar answer of the round.
 - `game.box_view(p_lobby_id, p_seat_id, p_now)` builds the field and `game.reply` attaches it. Sonar stores its answer there, so the caller needs the lobby lock like for every reply.
 - An older client refuses settings with a field that it does not know. It can play every game without boxes. Release the database first, then the client.
 

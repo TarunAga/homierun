@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Availability, Fix, RpcResponse, Snapshot } from '../../src/contracts'
+import type { Availability, Boxes, Fix, RpcResponse, Snapshot } from '../../src/contracts'
 import { createMatchController, type MatchStorage } from '../../src/match/controller'
 import type { CueOutput } from '../../src/match/cues'
 import { TransportError, type WatchOptions } from '../../src/transport'
@@ -131,6 +131,43 @@ async function live(options?: Parameters<typeof setup>[0], snapshot: Snapshot = 
   await app.receive(snapshot)
   return app
 }
+
+describe('mystery boxes', () => {
+  const mysteryBoxes = [{ lat: 0.001, lng: 0 }]
+  const active = { ...snapshots.active, settings: { ...snapshots.active.settings, mysteryBoxes } }
+  const sonar = (pulse: number): Boxes => ({ own: { state: 'open', power: 'sonar', pulse, withinM: 50 } })
+  const send = (app: ReturnType<typeof setup>, boxes: Boxes) =>
+    app.loop.options!.onReply({ ...reply(active), boxes } as RpcResponse)
+
+  it('announces every sonar answer, even when it is the same again', async () => {
+    const app = await live({}, active)
+    const said = new Set<string>()
+    let texts = 0
+    app.controller.subscribe(() => {
+      const { announcement } = app.controller.getState()
+      if (announcement.includes('Sonar:') && !said.has(announcement)) texts++
+      said.clear()
+      said.add(announcement)
+    })
+    for (const pulse of [40, 41, 42, 43]) send(app, sonar(pulse))
+    expect(texts).toBe(3)
+    // The same reply twice is no news.
+    send(app, sonar(43))
+    expect(texts).toBe(3)
+  })
+
+  it('counts each blocked hider down and stops at the end of the safe time', async () => {
+    const app = await live({}, active)
+    const [first, , third] = active.roster
+    const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString()
+    send(app, { own: { state: 'none' }, blockedBy: [
+      { seatId: first!.seatId, safeUntil: at(20) }, { seatId: third!.seatId, safeUntil: at(5) }] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(app.controller.getState().blocked.map(entry => entry.seconds)).toEqual([19, 4])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(app.controller.getState().blocked).toEqual([{ seatId: first!.seatId, seconds: 14 }])
+  })
+})
 
 describe('one watch and one loop', () => {
   it('tells a missing guest session apart from a lost network', async () => {

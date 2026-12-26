@@ -49,8 +49,10 @@ export interface MatchState {
   awaySeconds: number | null
   /** The player's own mystery box. Null in a game without them. */
   boxes: Boxes | null
-  /** Seconds left in which a shield protects this player, or the one they tried to catch. */
+  /** Seconds left in which this player's own shield protects them. */
   safeSeconds: number | null
+  /** Hiders whose shields stopped this player, and for how many more seconds. */
+  blocked: { seatId: string, seconds: number }[]
   /** Roles are out and this player has not had a chance to see them on the map view yet. */
   reveal: boolean
 }
@@ -121,7 +123,7 @@ export function createMatchController({
     snapshot: null, connection: 'connecting', sessionLost: false, results: 'none', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', resuming: true, sound: 'off', vibration: false, announcement: '', awaySeconds: null,
-    reveal: false, boxes: null, safeSeconds: null,
+    reveal: false, boxes: null, safeSeconds: null, blocked: [],
   }
   const listeners = new Set<() => void>()
   let watch: ReturnType<WatchLobby> | undefined
@@ -152,7 +154,7 @@ export function createMatchController({
     if (destroyed) return
     const changed = (Object.keys(patch) as (keyof MatchState)[]).some(key => {
       const next = patch[key]
-      return key === 'position' || key === 'boxes'
+      return key === 'position' || key === 'boxes' || key === 'blocked'
         ? JSON.stringify(next) !== JSON.stringify(state[key])
         : next !== state[key]
     })
@@ -268,11 +270,12 @@ export function createMatchController({
     const position = fix && (health === 'ready' || health === 'weak')
       ? { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM } : null
     const { boxes } = state
-    const safeUntil = !boxes ? null : 'safeUntil' in boxes.own && boxes.own.safeUntil
-      ? boxes.own.safeUntil : 'blockedBy' in boxes ? boxes.blockedBy?.safeUntil : null
+    const left = (until: string | null) => stale || !live ? null : secondsLeft(until, ports.nowMs())
     update({
       health, position, resuming: stale,
-      safeSeconds: stale || !live ? null : secondsLeft(safeUntil, ports.nowMs()),
+      safeSeconds: left(boxes && 'safeUntil' in boxes.own ? boxes.own.safeUntil : null),
+      blocked: (boxes && 'blockedBy' in boxes && boxes.blockedBy || [])
+        .flatMap(({ seatId, safeUntil }) => { const seconds = left(safeUntil); return seconds ? [{ seatId, seconds }] : [] }),
       secondsLeft: stale || !live ? null : secondsLeft(snapshot.deadline, ports.nowMs()),
     })
     if (!participating() || !visible || stale || !isLive(state.snapshot)) return
@@ -339,9 +342,12 @@ export function createMatchController({
     else if (!state.snapshot) return
     const boxes = 'boxes' in reply ? reply.boxes ?? null : null
     const news = boxNews(before, boxes, state.snapshot)
-    update({ boxes, ...(news?.text ? {
-      announcement: [state.announcement !== said && state.announcement, news.text].filter(Boolean).join(' '),
-    } : {}) })
+    if (news?.text) {
+      const text = [state.announcement !== said && state.announcement, news.text].filter(Boolean).join(' ')
+      // Screen readers only speak a text that changed, and two sonar answers can be the same.
+      update({ announcement: text === said ? text + '\u00a0' : text })
+    }
+    update({ boxes })
     if (news?.cue && visible && participating()) cue(news.cue)
     if (stale && visible) {
       stale = false

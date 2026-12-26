@@ -157,13 +157,17 @@ function readBoxes(text: string) {
   return boxes.length > 10 ? { error: 'Use at most 10 boxes.' } : { boxes }
 }
 
-/** The server checks this too. A box near the edge would lure players out of the zone. */
+/**
+ * A box near the edge would lure players out of the zone. The server decides, on a more exact globe. The extra half
+ * percent of the radius keeps this check the stricter one, so that nobody gets stuck on a box it calls fine.
+ */
 function misplacedBox({ center, startRadiusM, parkOutline, mysteryBoxes = [] }: Settings) {
+  const accuracyM = boxReachM + startRadiusM * 0.005
   const zones = [null, ...(parkOutline ? [parkOutline] : [])]
   const at = mysteryBoxes.findIndex(box => zones.some(boundary => boundaryGuidance({
-    center, current: { radiusM: startRadiusM, boundary }, next: null, position: { ...box, accuracyM: boxReachM },
+    center, current: { radiusM: startRadiusM, boundary }, next: null, position: { ...box, accuracyM },
   })?.relation !== 'inside'))
-  return at < 0 ? undefined : `Box ${at + 1} must be at least ${boxReachM} m inside the first zone.`
+  return at < 0 ? undefined : `Box ${at + 1} is too close to the edge of the first zone. Move it at least ${Math.ceil(accuracyM)} m inside.`
 }
 
 const limits: Record<string, string> = {

@@ -101,13 +101,13 @@ const openBoxes = z.strictObject({
     z.strictObject({ ...open, power: z.literal('danger'), near: z.boolean() }),
     z.strictObject({
       ...open, power: z.literal('sonar'),
-      /** Counts up with every new answer. */
+      /** Counts up with every new answer. Null until the first one of the round. */
       pulse: z.int().positive().nullable(),
       withinM: z.union([z.literal(50), z.literal(100), z.literal(200)]).nullable(),
     }),
   ]),
-  /** A shield that just stopped the caller's catch. */
-  blockedBy: z.strictObject({ seatId: uuidSchema, safeUntil: timestampSchema }).optional(),
+  /** Hiders whose shields just stopped a catch by the caller. */
+  blockedBy: z.array(z.strictObject({ seatId: uuidSchema, safeUntil: timestampSchema })).min(1).optional(),
 })
 export type Boxes = z.infer<typeof sealedBoxes> | z.infer<typeof openBoxes>
 

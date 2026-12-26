@@ -4,12 +4,12 @@
 -- Secrecy rule: until the reveal a reply says only whether the caller holds a
 -- box, which follows from the caller's own position alone.
 
--- One row for each player who collected a box. It holds no position.
+-- One row for each player who collected a box. It holds no position and not
+-- when it was collected, and it goes with the lobby.
 create table game.boxes (
   match_id uuid not null,
   seat_id uuid not null,
   power text not null check (power in ('shield','danger','sonar')),
-  collected_at timestamptz not null,
   used_at timestamptz,
   used_on uuid,
   safe_until timestamptz,
@@ -38,13 +38,13 @@ set role homierun_engine;
 create function game.box_reach_m() returns float8 language sql immutable set search_path = '' return 20;
 
 create function game.collect_box(p_match_id uuid, p_seat_id uuid, p_settings jsonb,
-  p_position gis.geography, p_now timestamptz) returns void
+  p_position gis.geography) returns void
 language plpgsql set search_path = '' as $$
 -- Drawn for everyone, so that a tagger costs no less work than a hider.
 declare gift constant text := case when random() < 0.5 then 'shield' else 'danger' end;
 begin
-  insert into game.boxes(match_id, seat_id, power, collected_at)
-    select a.match_id, a.seat_id, case a.role when 'tagger' then 'sonar' else gift end, p_now
+  insert into game.boxes(match_id, seat_id, power)
+    select a.match_id, a.seat_id, case a.role when 'tagger' then 'sonar' else gift end
     from game.assignments a
     where a.match_id = p_match_id and a.seat_id = p_seat_id and exists (
       select from jsonb_array_elements(p_settings -> 'mysteryBoxes') b(value)
@@ -58,8 +58,8 @@ language sql stable set search_path = ''
 return exists (select from game.boxes b
   where b.match_id = p_match_id and b.seat_id = p_seat_id and b.safe_until > p_now);
 
--- True if a shield took the catch. The evidence goes, so that a new catch
--- needs two readings from after the safe time.
+-- True if a shield took the catch. The evidence goes, and none is collected
+-- during the safe time, so a new catch starts from nothing after it.
 create function game.use_shield(p_match_id uuid, p_hider uuid, p_tagger uuid, p_now timestamptz) returns boolean
 language plpgsql set search_path = '' as $$
 begin
@@ -126,16 +126,19 @@ begin
             where match_id = m.id and seat_id = p_seat_id returning * into box;
         end if;
       end if;
+      -- An answer from an earlier round says nothing about this one.
+      if box.pulse < m.round_index * 20 then box.pulse := null; box.band := null; end if;
       view := jsonb_build_object('pulse', box.pulse, 'withinM', box.band);
     end if;
     view := jsonb_build_object('state', 'open', 'power', box.power) || view;
   end if;
 
   return jsonb_build_object('own', view) || coalesce((
-    select jsonb_build_object('blockedBy', jsonb_build_object('seatId', b.seat_id,
-      'safeUntil', game.wire_time(b.safe_until)))
+    select jsonb_build_object('blockedBy', jsonb_agg(jsonb_build_object('seatId', b.seat_id,
+      'safeUntil', game.wire_time(b.safe_until)) order by b.safe_until desc, b.seat_id))
     from game.boxes b where b.match_id = m.id and b.used_on = p_seat_id and b.safe_until > p_now
-    order by b.used_at desc, b.seat_id limit 1), '{}');
+      and not exists (select from game.outcomes o where o.match_id = b.match_id and o.seat_id = b.seat_id)
+    having count(*) > 0), '{}');
 end $$;
 
 -- The four functions below repeat their first version. Only the lines about
@@ -282,7 +285,7 @@ begin
   update game.latest_fixes set inside = (side = 'inside') where match_id = p_match_id and seat_id = p_seat_id;
   -- Before anything that knows an outcome, so that everyone collects alike.
   if sealed and mine.accuracy_m <= limit_m and p_settings ? 'mysteryBoxes' then
-    perform game.collect_box(p_match_id, p_seat_id, p_settings, mine.position, p_now);
+    perform game.collect_box(p_match_id, p_seat_id, p_settings, mine.position);
   end if;
 
   -- Exits come first. Two outside readings in a row, 2 to 10 seconds apart.

@@ -31,21 +31,28 @@ const powers = {
 } as const
 
 /** What the player reads about their box. Null when there is nothing to say. */
-export function boxStatus({ snapshot, boxes, position, safeSeconds, tracked }: {
+export function boxStatus({ snapshot, boxes, position, safeSeconds, blocked, connected, tracked }: {
   snapshot: LiveSnapshot
   boxes: Boxes | null
   position: Point | null
-  /** Seconds left of the time after a shield worked. */
+  /** Seconds in which this player's own shield still protects them. */
   safeSeconds: number | null
+  /** Hiders who cannot be caught by this player for a moment. */
+  blocked: { seatId: string, seconds: number }[]
+  /** The last reply is recent, so `boxes` still holds. */
+  connected: boolean
   /** The server has a good reading from this phone. */
   tracked: boolean
 }): { title: string, text: string, urgent: boolean } | null {
   if (!boxes) return null
   const { own } = boxes
-  if ('blockedBy' in boxes && boxes.blockedBy && safeSeconds) {
+  const answer = own.state === 'open' && own.power === 'sonar' && own.pulse !== null && snapshot.phase === 'active'
+    ? `Last answer: ${sonarText(own)}` : ''
+  if (blocked.length) {
     return {
       title: 'Blocked by a shield', urgent: true,
-      text: `${nameOf(snapshot, boxes.blockedBy.seatId)} cannot be caught for ${seconds(safeSeconds)}.`,
+      text: [...blocked.map(entry => `${nameOf(snapshot, entry.seatId)} cannot be caught for ${seconds(entry.seconds)}.`),
+        answer && `Sonar: ${answer}`].filter(Boolean).join(' '),
     }
   }
   if (own.state === 'held') {
@@ -57,37 +64,32 @@ export function boxStatus({ snapshot, boxes, position, safeSeconds, tracked }: {
     const distance = nearestBoxM(places, position)
     return {
       title: 'Mystery boxes', urgent: false,
-      text: `Walk to a box in round one to collect it.${distance === null ? '' : ` The nearest is ${distance} m away.`}`
-        + ' Look out for traffic.',
+      text: ['Walk to a box in round one to collect it.', distance !== null && `The nearest is ${distance} m away.`,
+        connected && !tracked && snapshot.phase === 'active' && 'Collecting needs a better GPS reading.',
+        'Look out for traffic.'].filter(Boolean).join(' '),
     }
   }
   const { name, text } = powers[own.power]
   if (own.power === 'shield' && own.usedOn) {
-    return safeSeconds ? {
-      title: 'Your shield blocked a catch', urgent: true,
-      text: `Get away from ${nameOf(snapshot, own.usedOn)}. You cannot be caught for ${seconds(safeSeconds)}.`,
-    } : { title: name, text: 'Used up.', urgent: false }
+    if (safeSeconds) {
+      return {
+        title: 'Your shield blocked a catch', urgent: true,
+        text: `Get away from ${nameOf(snapshot, own.usedOn)}. You cannot be caught for ${seconds(safeSeconds)}.`,
+      }
+    }
+    return { title: name, text: connected ? 'Used up.' : 'It blocked a catch. Checking whether it still protects you.', urgent: false }
   }
   if (own.power === 'danger' && snapshot.phase === 'active') {
+    if (!connected) return { title: name, text: 'Not working without a connection.', urgent: false }
     if (own.near) return { title: 'A tagger is near', text: 'Danger sense picked up a tagger.', urgent: true }
     return { title: name, text: tracked ? 'Quiet right now.' : 'It needs a good GPS reading.', urgent: false }
   }
-  if (own.power === 'sonar' && own.pulse !== null && snapshot.phase === 'active') {
-    return { title: name, text: `Last answer: ${sonarText(own)}`, urgent: false }
-  }
-  return { title: name, text, urgent: false }
+  return { title: name, text: answer || text, urgent: false }
 }
 
-/** What to announce and play when a reply changes something about the box. */
-export function boxNews(before: Boxes | null, after: Boxes | null, snapshot: Snapshot | null):
-{ text: string, cue: CueKind | null } | null {
-  if (!before || !after || !isLive(snapshot)) return null
-  const old = before.own
-  const own = after.own
-  const blocked = 'blockedBy' in after ? after.blockedBy : undefined
-  if (blocked && !('blockedBy' in before && before.blockedBy?.safeUntil === blocked.safeUntil)) {
-    return { text: `${nameOf(snapshot, blocked.seatId)} was protected by a shield.`, cue: 'shield' }
-  }
+type News = { text: string, cue: CueKind | null }
+
+function ownNews(old: Boxes['own'], own: Boxes['own'], snapshot: LiveSnapshot): News | null {
   if (own.state === 'held' && old.state === 'none') {
     return { text: 'You collected a mystery box. It opens at the reveal.', cue: 'box' }
   }
@@ -101,8 +103,21 @@ export function boxNews(before: Boxes | null, after: Boxes | null, snapshot: Sna
     // The cue repeats at its own pace for as long as the tagger stays near.
     return { text: old.power === 'danger' && old.near ? '' : 'A tagger is near.', cue: 'danger' }
   }
-  if (own.power === 'sonar' && old.power === 'sonar' && own.pulse !== old.pulse) {
+  if (own.power === 'sonar' && own.pulse !== null && old.power === 'sonar' && own.pulse !== old.pulse) {
     return { text: `Sonar: ${sonarText(own)}`, cue: 'sonar' }
   }
   return null
+}
+
+const blockers = (boxes: Boxes) => 'blockedBy' in boxes && boxes.blockedBy || []
+
+/** What to announce and play when a reply changes something about the box. */
+export function boxNews(before: Boxes | null, after: Boxes | null, snapshot: Snapshot | null): News | null {
+  if (!before || !after || !isLive(snapshot)) return null
+  const known = blockers(before).map(({ seatId }) => seatId)
+  const shields = blockers(after).filter(({ seatId }) => !known.includes(seatId))
+    .map(({ seatId }) => `${nameOf(snapshot, seatId)} was protected by a shield.`)
+  const own = ownNews(before.own, after.own, snapshot)
+  if (!shields.length) return own
+  return { text: [...shields, own?.text].filter(Boolean).join(' '), cue: 'shield' }
 }

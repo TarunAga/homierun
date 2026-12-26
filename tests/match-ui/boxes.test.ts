@@ -10,18 +10,19 @@ const withBoxes = (snapshot: LiveSnapshot): LiveSnapshot =>
 const sealed = withBoxes(snapshots.sealed)
 const active = withBoxes(snapshots.active)
 const other = snapshots.active.leaderSeatId
+const third = snapshots.active.roster[2]!.seatId
 const none: Boxes = { own: { state: 'none' } }
 const held: Boxes = { own: { state: 'held' } }
 const shield: Boxes = { own: { state: 'open', power: 'shield', usedOn: null, safeUntil: null } }
 const safeUntil = '2026-12-15T10:07:30.000Z'
 const spent: Boxes = { own: { state: 'open', power: 'shield', usedOn: other, safeUntil } }
-const blocked: Boxes = { ...none, blockedBy: { seatId: other, safeUntil } }
+const blocked: Boxes = { ...none, blockedBy: [{ seatId: other, safeUntil }] }
 const danger = (near: boolean): Boxes => ({ own: { state: 'open', power: 'danger', near } })
 const sonar = (pulse: number | null, withinM: 50 | 100 | 200 | null): Boxes =>
   ({ own: { state: 'open', power: 'sonar', pulse, withinM } })
 
 const status = (snapshot: LiveSnapshot, boxes: Boxes | null, rest = {}) =>
-  boxStatus({ snapshot, boxes, position: null, safeSeconds: null, tracked: true, ...rest })
+  boxStatus({ snapshot, boxes, position: null, safeSeconds: null, blocked: [], connected: true, tracked: true, ...rest })
 
 describe('box status', () => {
   it('says nothing in a game without boxes, or after the reveal without a box', () => {
@@ -41,8 +42,25 @@ describe('box status', () => {
   it('counts the safe time down for both sides of a blocked catch', () => {
     expect(status(active, spent, { safeSeconds: 12 })).toMatchObject({ urgent: true, text: expect.stringContaining('12 seconds') })
     expect(status(active, spent)).toMatchObject({ urgent: false, text: 'Used up.' })
-    expect(status(active, blocked, { safeSeconds: 1 })).toMatchObject({ urgent: true, text: expect.stringMatching(/Aster.* 1 second\./) })
+    const left = [{ seatId: other, seconds: 1 }, { seatId: third, seconds: 20 }]
+    expect(status(active, blocked, { blocked: left })).toMatchObject({
+      urgent: true, text: 'Aster cannot be caught for 1 second. Cedar cannot be caught for 20 seconds.',
+    })
     expect(status(active, blocked)).toBeNull()
+    // A new sonar answer stays readable during the safe time.
+    expect(status(active, sonar(40, 50), { blocked: left })?.text).toContain('within 50 m')
+  })
+
+  it('claims nothing while the connection is lost', () => {
+    const lost = { connected: false }
+    expect(status(active, danger(false), lost)?.text).toBe('Not working without a connection.')
+    expect(status(active, danger(true), lost)).toMatchObject({ title: 'Danger sense', urgent: false })
+    expect(status(active, spent, lost)?.text).not.toContain('Used up')
+  })
+
+  it('explains why standing on a box may not collect it', () => {
+    expect(status(sealed, none)?.text).not.toContain('GPS')
+    expect(status(sealed, none, { tracked: false })?.text).toContain('Collecting needs a better GPS reading')
   })
 
   it('does not call a player safe when it has no reading', () => {
@@ -75,6 +93,18 @@ describe('box news', () => {
     expect(news(shield, spent)).toMatchObject({ cue: 'shield', text: expect.stringContaining('Aster') })
     expect(news(none, blocked)).toMatchObject({ cue: 'shield' })
     expect(news(sonar(40, 50), sonar(41, 50))).toMatchObject({ cue: 'sonar', text: expect.stringContaining('50 m') })
+  })
+
+  it('tells a shield and a sonar answer that come together, and forgets nothing', () => {
+    const both = { ...sonar(41, 50), blockedBy: [{ seatId: other, safeUntil }] } as Boxes
+    expect(news(sonar(40, 50), both)).toEqual({
+      text: 'Aster was protected by a shield. Sonar: The nearest hider is within 50 m.', cue: 'shield',
+    })
+    const second = { ...none, blockedBy: [{ seatId: other, safeUntil }, { seatId: third, safeUntil }] } as Boxes
+    expect(news(blocked, second)?.text).toBe('Cedar was protected by a shield.')
+    expect(news(second, blocked)).toBeNull()
+    // A new round starts without an answer.
+    expect(news(sonar(40, 50), sonar(null, null))).toBeNull()
   })
 
   it('repeats the danger cue but not its text while the tagger stays near', () => {

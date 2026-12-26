@@ -8,8 +8,10 @@ export const cueGapMs: Record<CueKind, number> = {
 const patterns: Record<CueKind, number[]> = {
   weak: [120], boundary: [200, 100, 200], transition: [300], reveal: [200, 100, 200, 100, 200],
   out: [600, 200, 600], end: [500],
-  box: [100, 100, 100], shield: [500, 100, 200], danger: [300, 100, 300, 100, 300], sonar: [150, 100, 150],
+  box: [100, 100, 100], shield: [500, 100, 200], danger: [300, 100, 300, 100, 300], sonar: [80, 80, 80, 80, 80, 80, 80],
 }
+/** Boxes sound higher, so that three beeps for a tagger nearby cannot pass for the reveal. */
+const pitch: Partial<Record<CueKind, number>> = { box: 1320, shield: 1320, danger: 1320, sonar: 1320 }
 
 export interface CueOutput {
   vibrationSupported: boolean
@@ -18,7 +20,7 @@ export interface CueOutput {
   enableSound(): Promise<boolean>
   disableSound(): void
   /** Returns false when the sound could not be played. */
-  beep(pulses: number): boolean
+  beep(pulses: number, hz?: number): boolean
   vibrate(pattern: number[]): boolean
 }
 
@@ -38,7 +40,7 @@ export function createCues(output: CueOutput, nowMs: () => number) {
       if (now - (last.get(kind) ?? -Infinity) < cueGapMs[kind]) return false
       last.set(kind, now)
       if (vibration) output.vibrate(patterns[kind])
-      return !sound || output.beep(Math.ceil(patterns[kind].length / 2)) ? true : 'blocked' as const
+      return !sound || output.beep(Math.ceil(patterns[kind].length / 2), pitch[kind]) ? true : 'blocked' as const
     },
     stop() {
       // Cancelling a vibration nobody opted into would still count as a call without a tap.
@@ -72,7 +74,7 @@ export function createBrowserCueOutput(): CueOutput {
       void context?.close().catch(() => {})
       context = undefined
     },
-    beep(pulses) {
+    beep(pulses, hz = 880) {
       if (!context || context.state !== 'running') {
         void context?.resume().catch(() => {})
         return false
@@ -81,7 +83,7 @@ export function createBrowserCueOutput(): CueOutput {
         for (let i = 0; i < pulses; i++) {
           const oscillator = context.createOscillator()
           const gain = context.createGain()
-          oscillator.frequency.value = 880
+          oscillator.frequency.value = hz
           gain.gain.value = 0.2
           oscillator.connect(gain)
           gain.connect(context.destination)
