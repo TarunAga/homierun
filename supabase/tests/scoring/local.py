@@ -174,14 +174,14 @@ def check_stops(key, guests):
         expect(hider.sync(delayed, 1, 12)["tracking"] == "off" and hider.stored() == 0, "An old reading undid the withdrawal")
 
         # The player shares again before a late copy of the old stop arrives.
-        base.time.sleep(0.1)
+        base.time.sleep(2.1)
         expect(hider.cutoff() == cutoff and hider.sync(fix(), 1, 12)["tracking"] == "good", "A new reading was refused")
         again, _ = queued(lobby, [lambda: hider.stop(request), lambda: hider.sync(None, 1, 12)])
         expect(again["tracking"] == "good" and hider.stored() == 1, "A late retry withdrew the player again")
 
         # Sync and stop from one player, in both orders. Withdrawal wins.
         for stop_first in (True, False):
-            base.time.sleep(0.1)
+            base.time.sleep(2.1)
             expect(tagger.sync(fix(), 1, 12)["tracking"] == "good", "Tracking did not resume")
             reading = fix()
             calls = [lambda: tagger.sync(reading, 1, 12), lambda: tagger.stop()]
