@@ -101,6 +101,21 @@ Use UTC timestamps and half-open intervals `[start, end)`. At a deadline the nex
 
 Every power works without a tap, because phones are in pockets. Powers use readings that are at most 10 seconds old and accurate enough to score. The numbers are starting values for the [field protocol](#field-protocol).
 
+### Snitching and taunts
+
+**Proposed, both off by default.** Two separate settings for games of at least two rounds. Nothing about them exists before the reveal, because a button or a clue would give a role away. A game without them behaves and replies exactly as before.
+
+| Topic | Rule |
+| --- | --- |
+| Snitch offer | After the reveal a hider who is caught gets one chance per game to snitch instead of being out, if at least two other hiders are still in play. Their phone shows the choice for about 10 seconds. The server waits 13 seconds, since a phone may hear of it up to 3 seconds late, and never past the end of the round. No answer, or **Accept the catch**, means caught. Leaving the zone meanwhile still counts. |
+| Snitching | The server picks one of the other hiders at random and prefers one with a usable reading. Only the tagger who made the catch learns that hider's name, the compass direction in eight steps and the distance to the nearest 20 m, all as of that moment. The clue stays for 30 seconds. |
+| Head start | The snitch cannot be caught for 20 seconds. The tagger's phone counts down with them. |
+| Being snitched on | That hider's phone warns “Someone snitched on you” for 30 seconds. It never says who. Nobody else hears of any of it. |
+| Taunt | Once per round after the reveal, a hider with a usable reading may taunt with one of three sounds, until 10 seconds before the round ends. Every tagger still in play sees who it is, the direction and the rough distance for 5 to 8 seconds. The sound plays on phones that have sound on. |
+| Reward | A taunter who is still in after 60 more seconds of play has a **Shield**. Breaks do not count. It works like the one from a [mystery box](#mystery-boxes), which goes first. Shields from taunts do not add up. |
+
+A shield goes before a snitch offer. Coordinates never leave the server. A clue is stored as a direction and a rounded distance, and only until the round ends. The lobby tells everybody before they get ready that these settings show a rough position to taggers.
+
 ## Location and fairness
 
 ### Browser behavior
