@@ -3,6 +3,7 @@ import type { GamePorts, Settings } from '../contracts'
 import { TrackingStatus } from '../location/status'
 import { createCommandRunner } from './commands'
 import { errorText, failureText } from './messages'
+import { MysteryBoxes } from './MysteryBoxes'
 import { ParkOutline } from './ParkOutline'
 import { automaticBreaks, removeRound, setRounds, validateDraft, type Draft } from './settingsDraft'
 import type { LocationSession } from './useLocationSession'
@@ -35,7 +36,7 @@ export function usePreview(ports: GamePorts) {
       cooldown.start(reply.retryAfterMs)
       setProblem({
         key, text: reply.code === 'INVALID_INPUT'
-          ? 'The server can’t build playable zones from these settings. Check the centre, radius and park outline. A park outline must clip a smaller area each round.'
+          ? 'The server can’t build playable zones from these settings. Check the centre, radius, park outline and boxes. A park outline must clip a smaller area each round.'
           : errorText(reply.code, 'preview', reply.retryAfterMs),
       })
     } else if ('preview' in reply) setResult({ key, preview: reply.preview })
@@ -147,6 +148,9 @@ export function SettingsEditor({
 
     <ParkOutline center={center} radiusM={Number(draft.startRadiusM)} value={draft.outline}
       error={errors.parkOutline} onChange={outline => set({ outline })} position={location.fix} />
+
+    <MysteryBoxes center={center} radiusM={Number(draft.startRadiusM)} outline={draft.outline} value={draft.boxes}
+      error={errors.mysteryBoxes} onChange={boxes => set({ boxes })} position={location.fix} />
 
     <button type="submit" ref={previewButton} disabled={previewWaiting}>
       {preview.loading ? 'Loading preview…' : 'Preview schedule and zones'}

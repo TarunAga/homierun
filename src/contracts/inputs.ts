@@ -41,6 +41,9 @@ export const parkOutlineSchema = polygonSchema.extend({
   }, 'Use distinct vertices')]),
 })
 
+/** How close a reading must be to collect a mystery box, and how far inside the first zone each box must lie. */
+export const boxReachM = 20
+
 export const settingsSchema = z.strictObject({
   center: z.strictObject({ lat, lng }),
   startRadiusM: z.number().min(100).max(3000).multipleOf(0.001),
@@ -53,12 +56,17 @@ export const settingsSchema = z.strictObject({
       'Active play cannot exceed one hour'),
   dispersalSeconds: z.int().min(15).max(900).default(30),
   breakSeconds: z.array(z.int().min(15).max(1800).nullable()).max(9).optional(),
+  /** Absent when the game has no mystery boxes. The server checks that each one lies inside the first zone. */
+  mysteryBoxes: z.array(z.strictObject({ lat, lng })).min(1).max(10).optional(),
 }).transform((settings, ctx) => {
   // Run schedule checks only after the individual fields passed validation.
   const { roundSeconds, breakSeconds, catchM } = settings
   if (breakSeconds && breakSeconds.length !== roundSeconds.length - 1) {
     ctx.addIssue({ code: 'custom', path: ['breakSeconds'], message: 'Supply one break per transition' })
     return z.NEVER
+  }
+  if (settings.mysteryBoxes && roundSeconds.length < 2) {
+    ctx.addIssue({ code: 'custom', path: ['mysteryBoxes'], message: 'Mystery boxes need at least two rounds' })
   }
   const { rounds } = computeSchedule(settings)
   const smallest = rounds.at(-1)

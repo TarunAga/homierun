@@ -49,6 +49,7 @@
 .lobby-ui .lobby-shape-current { fill: #a5fc6724; stroke: var(--lime); stroke-width: 3; vector-effect: non-scaling-stroke }
 .lobby-ui .lobby-shape-next { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 6 6; vector-effect: non-scaling-stroke }
 .lobby-ui .lobby-corner { fill: var(--lime) }
+.lobby-ui .lobby-box { fill: #ffd45c; stroke: #102922; stroke-width: 2; vector-effect: non-scaling-stroke }
 /* A plan view has no player position, so the GPS distance line would mislead. */
 .lobby-ui .lobby-map--plan .homierun-map__summary > p:nth-of-type(3) { display: none }
 .lobby-ui .lobby-map .homierun-map__summary button { margin-top: 8px }

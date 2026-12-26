@@ -6,6 +6,8 @@ import {
   createMatchController, type MatchController, type MatchPorts, type MatchState, type MatchStorage,
   type WatchLobby,
 } from './controller'
+import { boxesLeft } from './boxes'
+import { BoxStatus } from './BoxStatus'
 import { createBrowserCueOutput, type CueOutput } from './cues'
 import { PocketMode } from './PocketMode'
 import {
@@ -92,9 +94,10 @@ function Ended({ snapshot, onHome }: { snapshot: Exclude<MatchState['snapshot'],
   </>
 }
 
-function ZoneMap({ ports, snapshot, position, paused }: {
+function ZoneMap({ ports, snapshot, boxes, position, paused }: {
   ports: MatchPorts
   snapshot: LiveSnapshot
+  boxes: MatchState['boxes']
   position: MatchState['position']
   paused: boolean
 }) {
@@ -117,9 +120,10 @@ function ZoneMap({ ports, snapshot, position, paused }: {
     if (paused) view.pause()
     view.render({
       center: snapshot.settings.center, current: snapshot.currentZone, next: snapshot.nextZone, position,
+      boxes: boxesLeft(snapshot, boxes),
     })
     if (!paused) view.resume()
-  }, [ports, snapshot, position, paused])
+  }, [ports, snapshot, boxes, position, paused])
 
   return <div ref={node} className="match__map" hidden={paused} />
 }
@@ -216,6 +220,8 @@ function Live({ state, snapshot, controller, ports, output }: {
             from you.</p>}
       </section>}
 
+      {sharing && <BoxStatus state={state} snapshot={snapshot} />}
+
       {sharing && state.needsConsent && <div className="match__card">
         <LocationPermission permission={state.permission} onEnable={controller.shareLocation} />
       </div>}
@@ -237,8 +243,9 @@ function Live({ state, snapshot, controller, ports, output }: {
           <li>{snapshot.nextZone
             ? `Next zone: ${formatRadius(snapshot.nextZone.radiusM)} radius`
             : 'Final round: no next zone'}</li>
+          {sharing && boxesLeft(snapshot, state.boxes) && <li className="match__zone-box">Yellow dot: mystery box</li>}
         </ul>
-        <ZoneMap ports={ports} snapshot={snapshot} position={sharing ? state.position : null} paused={state.pocket} />
+        <ZoneMap ports={ports} snapshot={snapshot} boxes={sharing ? state.boxes : null} position={sharing ? state.position : null} paused={state.pocket} />
       </section>
 
       {sharing && <section className="match__card" aria-label="Pocket Mode">

@@ -1,12 +1,14 @@
-export type CueKind = 'weak' | 'boundary' | 'transition' | 'reveal' | 'out' | 'end'
+export type CueKind = 'weak' | 'boundary' | 'transition' | 'reveal' | 'out' | 'end' | 'box' | 'shield' | 'danger' | 'sonar'
 
 /** Minimum gap between repeats of one cue. */
 export const cueGapMs: Record<CueKind, number> = {
   weak: 30_000, boundary: 15_000, transition: 3_000, reveal: 3_000, out: 3_000, end: 3_000,
+  box: 3_000, shield: 3_000, danger: 15_000, sonar: 3_000,
 }
 const patterns: Record<CueKind, number[]> = {
   weak: [120], boundary: [200, 100, 200], transition: [300], reveal: [200, 100, 200, 100, 200],
   out: [600, 200, 600], end: [500],
+  box: [100, 100, 100], shield: [500, 100, 200], danger: [300, 100, 300, 100, 300], sonar: [150, 100, 150],
 }
 
 export interface CueOutput {

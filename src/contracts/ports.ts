@@ -24,6 +24,8 @@ export interface MapView {
     current: Zone
     next: Zone | null
     position: Pick<Fix, 'lat' | 'lng' | 'accuracyM'> | null
+    /** Mystery boxes to mark. */
+    boxes?: { lat: number, lng: number }[] | undefined
   }): void
   pause(): void
   resume(): void

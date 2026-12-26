@@ -9,6 +9,7 @@ import { createLobbyController, type LobbyController, type LobbyState, type Watc
 import { preflight, selfSeat, startBlockers, type Waiting } from './lobbyModel'
 import { waitText } from './messages'
 import { SettingsEditor, usePreview } from './SettingsEditor'
+import { boxRules } from './MysteryBoxes'
 import { draftFrom, duration } from './settingsDraft'
 import { useCentreRequest, useLocationSession, type LocationSession } from './useLocationSession'
 import { Alert, ConfirmButton, Screen, useNow } from './ui'
@@ -203,7 +204,9 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
       <h2 id="lobby-game">Game</h2>
       <p>{settings.taggerCount} {settings.taggerCount === 1 ? 'tagger' : 'taggers'} · {settings.startRadiusM} m
         start radius{settings.parkOutline ? ' inside a park outline' : ''} · catch within {settings.catchM} m ·{' '}
-        {settings.roundSeconds.map(duration).join(', ')}</p>
+        {settings.roundSeconds.map(duration).join(', ')}{settings.mysteryBoxes && ` · ${settings.mysteryBoxes.length} mystery ${
+          settings.mysteryBoxes.length === 1 ? 'box' : 'boxes'}`}</p>
+      {settings.mysteryBoxes && <p className="lobby-note">{boxRules} Look out for traffic on the way.</p>}
       {shown
         ? <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} position={location.fix} />
         : <>

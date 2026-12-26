@@ -23,12 +23,16 @@
 .match__warning { font-weight: 700 }
 .match__warning--urgent { border: 3px solid #ffd45c; border-radius: 10px; padding: .6rem .75rem; color: #ffe49a }
 .match__zones { list-style: none; padding: 0; margin: .5rem 0 }
+/* Changes are announced from the live region at the top, without the running seconds. */
+.match__box { border: 1px solid #ffd45c; border-radius: 14px; padding: .75rem 1rem }
+.pocket .match__box { margin: .6rem 0 }
 /* The list doubles as the map key: solid current zone, dashed next zone. */
 .match__zones li::before {
   content: ''; display: inline-block; width: 1.3rem; margin-right: .5rem;
   vertical-align: middle; border-top: 3px solid #53bd3b;
 }
 .match__zones li + li::before { border-top: 3px dashed #fff }
+.match__zones li.match__zone-box::before { border: 0; width: .8rem; height: .8rem; margin-inline: .25rem .75rem; border-radius: 50%; background: #ffd45c }
 /* This screen shows its own zones and distance, so hide the map adapter's copies. */
 .match__map .homierun-map__key, .match__map .homierun-map__key + p { display: none }
 .match__alerts { border: 1px solid var(--line); border-radius: 14px; padding: .5rem 1rem .9rem; margin: 1rem 0 }

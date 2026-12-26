@@ -1,8 +1,9 @@
-import type { Availability, Fix, GamePorts, RpcResponse, Snapshot } from '../contracts'
+import type { Availability, Boxes, Fix, GamePorts, RpcResponse, Snapshot } from '../contracts'
 import { TransportError, type WatchOptions } from '../transport'
 import { stopPrefix } from '../location/consent'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
+import { boxNews } from './boxes'
 import { createCues, type CueKind, type CueOutput } from './cues'
 import {
   announcement, edgeInfo, eliminationText, isEligible, isFirstBreak, isLive, isSealed, missedPlayMs, phaseKey,
@@ -46,6 +47,10 @@ export interface MatchState {
   announcement: string
   /** Seconds of play missed while the page was hidden, in rounds where that probably cost coverage. */
   awaySeconds: number | null
+  /** The player's own mystery box. Null in a game without them. */
+  boxes: Boxes | null
+  /** Seconds left in which a shield protects this player, or the one they tried to catch. */
+  safeSeconds: number | null
   /** Roles are out and this player has not had a chance to see them on the map view yet. */
   reveal: boolean
 }
@@ -116,7 +121,7 @@ export function createMatchController({
     snapshot: null, connection: 'connecting', sessionLost: false, results: 'none', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', resuming: true, sound: 'off', vibration: false, announcement: '', awaySeconds: null,
-    reveal: false,
+    reveal: false, boxes: null, safeSeconds: null,
   }
   const listeners = new Set<() => void>()
   let watch: ReturnType<WatchLobby> | undefined
@@ -147,8 +152,8 @@ export function createMatchController({
     if (destroyed) return
     const changed = (Object.keys(patch) as (keyof MatchState)[]).some(key => {
       const next = patch[key]
-      return key === 'position'
-        ? JSON.stringify(next) !== JSON.stringify(state.position)
+      return key === 'position' || key === 'boxes'
+        ? JSON.stringify(next) !== JSON.stringify(state[key])
         : next !== state[key]
     })
     if (!changed) return
@@ -262,8 +267,12 @@ export function createMatchController({
     })
     const position = fix && (health === 'ready' || health === 'weak')
       ? { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM } : null
+    const { boxes } = state
+    const safeUntil = !boxes ? null : 'safeUntil' in boxes.own && boxes.own.safeUntil
+      ? boxes.own.safeUntil : 'blockedBy' in boxes ? boxes.blockedBy?.safeUntil : null
     update({
       health, position, resuming: stale,
+      safeSeconds: stale || !live ? null : secondsLeft(safeUntil, ports.nowMs()),
       secondsLeft: stale || !live ? null : secondsLeft(snapshot.deadline, ports.nowMs()),
     })
     if (!participating() || !visible || stale || !isLive(state.snapshot)) return
@@ -325,8 +334,15 @@ export function createMatchController({
     }
     adoptChoice()
     update({ connection: 'ok', sessionLost: false, serverTracking: reply.tracking })
+    const { announcement: said, boxes: before } = state
     if (reply.snapshot) accept(reply.snapshot)
     else if (!state.snapshot) return
+    const boxes = 'boxes' in reply ? reply.boxes ?? null : null
+    const news = boxNews(before, boxes, state.snapshot)
+    update({ boxes, ...(news?.text ? {
+      announcement: [state.announcement !== said && state.announcement, news.text].filter(Boolean).join(' '),
+    } : {}) })
+    if (news?.cue && visible && participating()) cue(news.cue)
     if (stale && visible) {
       stale = false
       if (hiddenAt !== null && isLive(state.snapshot) && isEligible(state.snapshot)) {

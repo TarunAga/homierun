@@ -1,5 +1,5 @@
-import { computeSchedule, defaultTiming, parkOutlineSchema, settingsSchema, type Settings } from '../contracts'
-import { unwrapLng } from '../map/geometry'
+import { boxReachM, computeSchedule, defaultTiming, parkOutlineSchema, settingsSchema, type Settings } from '../contracts'
+import { boundaryGuidance, unwrapLng } from '../map/geometry'
 
 export interface Draft {
   lat: string
@@ -14,6 +14,8 @@ export interface Draft {
   breakSeconds: string[]
   /** One "latitude, longitude" corner per line. Blank means a plain circle. */
   outline: string
+  /** One "latitude, longitude" mystery box per line. Blank means none. */
+  boxes: string
 }
 export type Errors = Partial<Record<string, string>>
 export type Point = { lat: number, lng: number }
@@ -28,6 +30,7 @@ export const defaultDraft: Draft = {
   dispersalSeconds: String(defaultTiming.dispersalSeconds),
   breakSeconds: ['', '', '', ''],
   outline: '',
+  boxes: '',
 }
 
 export function draftFrom(settings: Settings): Draft {
@@ -43,6 +46,7 @@ export function draftFrom(settings: Settings): Draft {
     breakSeconds: settings.roundSeconds.slice(1).map((_, i) => String(settings.breakSeconds?.[i] ?? '')),
     outline: formatPoints(settings.parkOutline?.coordinates[0].slice(0, -1)
       .map(([lng, lat]) => ({ lat, lng })) ?? []),
+    boxes: formatPoints(settings.mysteryBoxes ?? []),
   }
 }
 
@@ -146,6 +150,22 @@ function readOutline(text: string, center: Point | null) {
   return { outline: outline.data }
 }
 
+function readBoxes(text: string) {
+  if (!text.trim()) return {}
+  const boxes = parsePoints(text)
+  if (!boxes) return { error: 'Write each box as “latitude, longitude” on its own line.' }
+  return boxes.length > 10 ? { error: 'Use at most 10 boxes.' } : { boxes }
+}
+
+/** The server checks this too. A box near the edge would lure players out of the zone. */
+function misplacedBox({ center, startRadiusM, parkOutline, mysteryBoxes = [] }: Settings) {
+  const zones = [null, ...(parkOutline ? [parkOutline] : [])]
+  const at = mysteryBoxes.findIndex(box => zones.some(boundary => boundaryGuidance({
+    center, current: { radiusM: startRadiusM, boundary }, next: null, position: { ...box, accuracyM: boxReachM },
+  })?.relation !== 'inside'))
+  return at < 0 ? undefined : `Box ${at + 1} must be at least ${boxReachM} m inside the first zone.`
+}
+
 const limits: Record<string, string> = {
   'center.lat': 'Enter a latitude from -90 to 90.',
   'center.lng': 'Enter a longitude from -180 to 180.',
@@ -174,6 +194,8 @@ export function validateDraft(draft: Draft): { settings: Settings | null, errors
   const usable = Math.abs(center.lat) <= 90 && Math.abs(center.lng) <= 180
   const park = readOutline(draft.outline, usable ? center : null)
   if (park.error) errors.parkOutline = park.error
+  const placed = readBoxes(draft.boxes)
+  if (placed.error) errors.mysteryBoxes = placed.error
   const result = settingsSchema.safeParse({
     center,
     startRadiusM: number(draft.startRadiusM),
@@ -184,13 +206,16 @@ export function validateDraft(draft: Draft): { settings: Settings | null, errors
     roundSeconds: draft.roundSeconds.map(number),
     dispersalSeconds: number(draft.dispersalSeconds),
     breakSeconds: draft.breakSeconds.map(value => value.trim() === '' ? null : Number(value)),
+    ...(placed.boxes && { mysteryBoxes: placed.boxes }),
   })
   if (!result.success) {
     for (const issue of result.error.issues) {
       errors[issue.path.join('.')] ??= constraint(issue.path, issue.code === 'custom', issue.message)
     }
   }
-  return { settings: result.success && !park.error ? result.data : null, errors }
+  const misplaced = result.success ? misplacedBox(result.data) : undefined
+  if (misplaced) errors.mysteryBoxes ??= misplaced
+  return { settings: result.success && !park.error && !errors.mysteryBoxes ? result.data : null, errors }
 }
 
 /** Automatic break for each transition, when the numbers allow a schedule. */

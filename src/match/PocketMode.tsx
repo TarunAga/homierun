@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { TrackingStatus, WakeLockFeedback } from '../location/status'
+import { BoxStatus } from './BoxStatus'
 import type { MatchController, MatchState } from './controller'
 import { createHold } from './hold'
 import { awayText, edgeDistanceText, edgeWarnings, formatSeconds, type edgeInfo, type LiveSnapshot, phaseTitle,
@@ -100,6 +101,7 @@ export function PocketMode({ state, snapshot, edge, controller }: {
         {urgent && <span aria-hidden="true">⚠ </span>}{edgeWarnings[edge.state]}
       </p>
       <p>Edge: {edgeDistanceText(edge)}</p>
+      <BoxStatus state={state} snapshot={snapshot} />
       {state.awaySeconds !== null && <p className="match__warning" role="status">{awayText(state.awaySeconds)}</p>}
       <TrackingStatus health={state.health} connected={state.connection === 'ok'} />
       {state.resuming && (state.wake === 'released' || state.wake === 'denied')

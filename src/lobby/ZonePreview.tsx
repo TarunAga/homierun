@@ -34,6 +34,8 @@ export function ZonePreview({ settings, preview, mountMap, position = null }: {
   const round = preview.rounds[index]!
   const next = preview.rounds[index + 1]
   const extent = settings.startRadiusM * 1.1
+  // They can only be collected in the first round.
+  const boxes = index === 0 ? settings.mysteryBoxes : undefined
   const path = (zone: typeof round.zone) => zoneRing(settings.center, zone).map(([lng, lat]) => {
     const [x, y] = toMeters(settings.center, { lat, lng })
     return `${x.toFixed(1)},${(-y).toFixed(1)}`
@@ -58,13 +60,18 @@ export function ZonePreview({ settings, preview, mountMap, position = null }: {
       aria-label={`Round ${index + 1} playable zone, solid line${next ? '. Next zone, dashed line' : ''}. North is up.`}>
       <polygon points={path(round.zone)} className="lobby-shape-current" />
       {next && <polygon points={path(next.zone)} className="lobby-shape-next" />}
+      {boxes?.map((box, i) => {
+        const [x, y] = toMeters(settings.center, box)
+        return <circle key={i} className="lobby-box" cx={x} cy={-y} r={extent / 30} />
+      })}
       <circle r={extent / 60} />
     </svg>
-    <p>Solid line: round {index + 1}. {next ? 'Dashed line: the following zone. ' : ''}North is up.</p>
+    <p>Solid line: round {index + 1}. {next ? 'Dashed line: the following zone. ' : ''}{boxes
+      ? 'Yellow dots: mystery boxes. ' : ''}North is up.</p>
     <ZoneMap mountMap={mountMap}
       view={{
         center: settings.center, current: round.zone, next: next?.zone ?? null,
-        position: index === 0 ? position : null,
+        position: index === 0 ? position : null, boxes,
       }} />
   </div>
 }
