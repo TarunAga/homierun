@@ -1,0 +1,149 @@
+import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test'
+
+/** Synthetic play area on the equator. Positions are metres from its centre. */
+export const centre = { lat: 0, lng: 0 }
+const metresPerDegree = { lat: 110_574, lng: 111_320 }
+
+interface Gps { live: number, most: number, started: number }
+declare global { interface Window { gpsWatches: Gps } }
+
+interface Recorded { name: string, input: Record<string, unknown>, reply: string, status: number }
+
+/** One phone: its own browser context, guest session and GPS. */
+export class Player {
+  readonly calls: Recorded[] = []
+  /** Every URL and request body this phone sent, to check where an invite went. */
+  readonly sent: string[] = []
+  readonly errors: string[] = []
+  private position = { north: 0, east: 0, accuracy: 5 }
+  private timer: ReturnType<typeof setInterval>
+
+  private constructor(readonly name: string, readonly context: BrowserContext, readonly page: Page) {
+    page.on('pageerror', error => this.errors.push(error.message))
+    page.on('request', request => this.sent.push(request.url() + ' ' + (request.postData() ?? '')))
+    page.on('response', async response => {
+      const rpc = /\/rpc\/(\w+)$/.exec(response.url())?.[1]
+      if (!rpc || response.request().method() !== 'POST') return
+      const reply = await response.text().catch(() => '')
+      this.calls.push({ name: rpc, input: response.request().postDataJSON().input, reply, status: response.status() })
+    })
+    // A phone keeps measuring even when it stands still.
+    this.timer = setInterval(() => { void this.measure() }, 2_000)
+  }
+
+  static async open(browser: Browser, name: string, path = '/') {
+    const context = await browser.newContext({ permissions: ['geolocation'] })
+    // Counts GPS watches from outside the app.
+    await context.addInitScript(() => {
+      const counts: Gps = window.gpsWatches = { live: 0, most: 0, started: 0 }
+      const { geolocation } = navigator
+      const watch = geolocation.watchPosition.bind(geolocation)
+      const clear = geolocation.clearWatch.bind(geolocation)
+      const open = new Set<number>()
+      const update = () => { counts.live = open.size; counts.most = Math.max(counts.most, open.size) }
+      geolocation.watchPosition = (...args) => {
+        const id = watch(...args)
+        open.add(id)
+        counts.started++
+        update()
+        return id
+      }
+      geolocation.clearWatch = id => { clear(id); open.delete(id); update() }
+    })
+    const player = new Player(name, context, await context.newPage())
+    await player.measure()
+    await player.page.goto(path)
+    return player
+  }
+
+  private async measure() {
+    const { north, east, accuracy } = this.position
+    await this.context.setGeolocation({
+      latitude: centre.lat + north / metresPerDegree.lat, longitude: centre.lng + east / metresPerDegree.lng, accuracy,
+    }).catch(() => {})
+  }
+
+  async walkTo(north: number, east = 0, accuracy = 5) {
+    this.position = { north, east, accuracy }
+    await this.measure()
+  }
+
+  async close() {
+    clearInterval(this.timer)
+    await this.context.close()
+  }
+
+  button(name: string | RegExp) { return this.page.getByRole('button', { name, exact: typeof name === 'string' }) }
+  heading(name: string | RegExp) { return this.page.getByRole('heading', { name }) }
+  gps() { return this.page.evaluate(() => window.gpsWatches) }
+  /** Replies to one command, oldest first. */
+  replies(name: string) {
+    return this.calls.filter(call => call.name === name).map(call => ({ ...call, reply: JSON.parse(call.reply || 'null') }))
+  }
+
+  async expectGps(live: number) {
+    await expect.poll(async () => (await this.gps()).live, { message: `${this.name}: GPS watches` }).toBe(live)
+    expect((await this.gps()).most, `${this.name}: GPS watches at once`).toBeLessThanOrEqual(1)
+  }
+
+  async ready() {
+    const enable = this.button(/^(Enable|Retry) location$/)
+    const ready = this.button('I’m ready')
+    await expect(enable.or(ready).first()).toBeVisible()
+    if (await enable.isVisible()) await enable.click()
+    await expect(ready).toBeEnabled()
+    await ready.click()
+    await expect(this.page.getByText('✓ You’re ready')).toBeVisible()
+  }
+
+  async join(code: string) {
+    await this.page.getByLabel('Your name').fill(this.name)
+    if (code) await this.page.getByLabel('Join code').fill(code)
+    await this.button('Join lobby').click()
+  }
+
+  async shot(name: string) {
+    const folder = process.env.LIVE_SCREENSHOTS
+    if (folder) await this.page.screenshot({ path: `${folder}/${name}.png`, fullPage: true })
+  }
+}
+
+export interface Rules { rounds: number[], radiusM?: number }
+
+/** Creates a lobby with the shortest legal timings, through the real form. */
+export async function createLobby(leader: Player, { rounds, radiusM = 100 }: Rules) {
+  const { page } = leader
+  await leader.button('Create a lobby').click()
+  await page.getByLabel('Your name').fill(leader.name)
+  await leader.button('Use my location as centre').click()
+  await expect(page.getByLabel('Centre latitude')).not.toHaveValue('')
+  await page.getByLabel('Start radius (m)').fill(String(radiusM))
+  await page.getByLabel('Catch distance (m)').fill('15')
+  await page.getByLabel('Shrink per round (%)').fill('5')
+  await page.getByLabel('Head start (seconds)').fill('15')
+  for (let round = 5; round > rounds.length; round--) await leader.button(`Remove round ${round}`).click()
+  for (const [i, seconds] of rounds.entries()) await page.getByLabel(`Round ${i + 1} (seconds)`, { exact: true }).fill(String(seconds))
+  await leader.button('Preview schedule and zones').click()
+  await expect(page.getByText('Total time')).toBeVisible()
+  await leader.shot('create')
+  await leader.button('Create lobby').click()
+  await page.waitForURL('**/lobby/*')
+  const lobbyId = new URL(page.url()).pathname.split('/')[2]!
+  const code = await page.getByTestId('join-code').innerText()
+  // The leader's own storage is where the app keeps the material behind the QR code.
+  const { inviteToken } = await page.evaluate(id =>
+    JSON.parse(sessionStorage.getItem('homierun.invite.' + id)!) as { inviteToken: string }, lobbyId)
+  return { lobbyId, code, link: '/join#' + inviteToken, token: inviteToken }
+}
+
+export async function start(leader: Player, everyone: Player[]) {
+  await leader.button('Start game').click()
+  await Promise.all(everyone.map(player => expect(player.heading('Spread out')).toBeVisible()))
+}
+
+/** Seconds on the match clock, or 0 while it is syncing. */
+export async function secondsLeft(player: Player) {
+  const text = await player.page.getByRole('timer').first().innerText()
+  const [minutes, seconds] = text.split(':').map(Number)
+  return seconds === undefined ? 0 : minutes! * 60 + seconds
+}
