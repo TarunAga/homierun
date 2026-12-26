@@ -21,6 +21,8 @@ export interface MatchScreenProps {
   onHome: () => void
   /** The route points at a lobby that has not started. */
   onWaiting?: (lobbyId: string) => void
+  /** The match is being played. */
+  onLive?: (lobbyId: string) => void
   /** The match finished or was cancelled. This screen also renders that result itself. */
   onEnded?: (lobbyId: string) => void
   cueOutput?: CueOutput
@@ -264,7 +266,7 @@ export function MatchScreen(props: MatchScreenProps) {
 const idle = () => () => {}
 
 function Connected({
-  lobbyId, ports, watchLobby, onHome, onWaiting, onEnded, cueOutput, storage,
+  lobbyId, ports, watchLobby, onHome, onWaiting, onLive, onEnded, cueOutput, storage,
 }: MatchScreenProps) {
   const [options] = useState(() => ({
     lobbyId, ports, watchLobby,
@@ -285,12 +287,14 @@ function Connected({
     controller?.subscribe ?? idle, () => controller?.getState() ?? null)
   const snapshot = state?.snapshot ?? null
   const phase = snapshot?.phase
+  const live = isLive(snapshot)
 
   useEffect(() => {
     if (phase === 'waiting') onWaiting?.(lobbyId)
     if (phase === 'finished' || phase === 'cancelled') onEnded?.(lobbyId)
     // Navigation callbacks fire once per phase, whatever their identity.
   }, [phase, lobbyId])
+  useEffect(() => { if (live) onLive?.(lobbyId) }, [live, lobbyId])
 
   if (!state || !controller) return <main className="match"><p role="status">Loading the match…</p></main>
 

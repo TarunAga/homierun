@@ -30,7 +30,18 @@ figcaption { position: absolute; bottom: 0; width: 100%; padding: 28px 18px 12px
 figcaption span::before { content: ''; display: inline-block; width: 20px; vertical-align: middle; border-top: 2px solid var(--lime); margin-right: 7px }
 figcaption span + span::before { border-top: 2px dashed white }
 footer { border: 0; border-top: 1px solid var(--line) }
-.fallback { padding-top: 20vh }
+.message { display: grid; gap: 14px; justify-items: start; padding: 12vh 0 32px }
+.message h1 { font-size: clamp(2rem, 8vw, 3rem); margin: 0 }
+.message p { max-width: 52ch }
+.message button { flex: none; padding: 12px 20px; min-height: 48px }
+aside { width: min(90%, 1030px); margin: 0 auto; padding-bottom: 32px }
+aside p { max-width: none; font-size: .9rem; overflow-wrap: anywhere }
+.offline p { padding: 10px 5%; max-width: none; background: #4a3a10; color: #ffe3a6; font-weight: 600 }
+.human-check { max-width: min(92vw, 380px); border: 1px solid var(--line); border-radius: 16px; background: #102922; color: inherit; padding: 20px }
+.human-check::backdrop { background: #050706cc }
+.human-check h2 { margin: 0 0 8px; font-size: 1.25rem }
+.human-check div { min-height: 65px; margin: 16px 0 }
+.human-check button { width: 100%; min-height: 48px }
 @media (max-width: 720px) {
   main { max-width: 450px }
   header, footer { padding: 14px 0 }
