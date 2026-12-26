@@ -26,7 +26,7 @@ query, expect, Held = base.query, base.expect, base.Held
 # Signs in as the job role over the same local address pg_cron uses.
 JOBS = base.DB[:base.DB.index("psql")] + ["psql", "-h", "127.0.0.1", "-U", "homierun_jobs", "-d", "postgres",
                                           "-XqAt", "-v", "ON_ERROR_STOP=1"]
-FULL = {"ok": False, "code": "CAPACITY_REACHED", "retryAfterMs": 30000}
+FULL = {"ok": False, "code": "CAPACITY_REACHED", "retryAfterMs": 10000}
 DENIED = {"ok": False, "code": "FORBIDDEN"}
 accounts = []
 
@@ -390,6 +390,16 @@ def check_guests(key, guests):
         expect(one(f"count(*) from game.guest_activity where guest_id = '{guest[0]}'") == "0", "The deleted guest came back")
     expect(one(f"count(*) from game.members where lobby_id = '{target}'") == "5", "Unexpected roster")
     drop(target)
+
+    # A request that has only touched the activity row so far is enough.
+    job("guests")  # Clears the earlier guests, who lost their seats above
+    guest = signup(key)
+    rpc(key, guest, "resume_v1")
+    age(guest)
+    with Open(base.DB, f"update game.guest_activity set last_seen_at = clock_timestamp() where guest_id = '{guest[0]}' returning 1;"):
+        job("guests")
+        expect(one("processed + failed from game.job_runs where job = 'guests'") == "0", "Cleanup did not skip an active guest")
+    expect(exists(guest), "Cleanup deleted an active guest")
 
     # A guest returns after cleanup listed them, while it is busy with another.
     first, second = signup(key), signup(key)

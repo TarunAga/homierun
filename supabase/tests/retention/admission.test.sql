@@ -10,7 +10,7 @@ select clock_test.make_lobby(k, 3, '{"roundSeconds":[30,45]}') from generate_ser
 create function pg_temp.go(k integer, p_request integer default 1, p_changes jsonb default '{}') returns jsonb
 language sql return clock_test.start(clock_test.guest(k, 1), clock_test.command(k, p_request, p_changes));
 create function pg_temp.full_up(p_reply jsonb, p_label text) returns text language sql
-  return is(p_reply, '{"ok":false,"code":"CAPACITY_REACHED","retryAfterMs":30000}', p_label);
+  return is(p_reply, '{"ok":false,"code":"CAPACITY_REACHED","retryAfterMs":10000}', p_label);
 create function pg_temp.stored(k integer) returns text language sql volatile return (
   select concat_ws(E'\n', l, (select string_agg(m::text, E'\n' order by m.seat_id) from game.members m where m.lobby_id = l.id),
     (select count(*) from game.matches where lobby_id = l.id), (select count(*) from game.request_keys where guest_id = clock_test.guest(k, 1)),
@@ -44,7 +44,7 @@ select is(pg_temp.at(134), 'active 2 00:02:15', 'Last seconds');
 select pg_temp.full_up(pg_temp.go(2), 'Full until the end');
 select retention_test.started(1, 135);
 select is(clock_test.phase(1), 'active 2 00:02:15', 'Over, but nobody has noticed');
-select ok((pg_temp.go(2) ->> 'ok')::boolean, 'The same request ID now starts the second match');
+select ok((pg_temp.go(2) ->> 'ok')::boolean, 'The request ID that was refused now starts the second match');
 select is(retention_test.pass('advance'), '1', 'The first is finished later');
 
 -- Two at once, then an early end.

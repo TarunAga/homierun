@@ -54,6 +54,15 @@ select is((select count(*) from game.request_keys where expires_at < clock_times
 select is(retention_test.as_jobs('select game.purge_rows(3)'), '(3,f)', 'The rest follows');
 select is(pg_temp.kept(), '2 2 1', 'Unexpired rows of every kind stay');
 select is(retention_test.as_jobs('select game.purge_rows(3)'), '(0,f)', 'Then there is nothing left');
+-- A full batch of any one kind asks for another.
+insert into game.seen_fixes(lobby_id, seat_id, fix_id, expires_at) select clock_test.lobby(1), clock_test.seat(1, 1), gen_random_uuid(), now()
+  from generate_series(1, 2);
+select is(retention_test.as_jobs('select game.purge_rows(2)'), '(2,t)', 'More fix IDs may follow');
+insert into game.request_keys(guest_id, operation, request_id, command_digest, expires_at)
+  select clock_test.guest(1, 1), 'stop_tracking_v1', gen_random_uuid(), '\x01', now() from generate_series(1, 2);
+select is(retention_test.as_jobs('select game.purge_rows(2)'), '(2,t)', 'More receipts may follow');
+insert into game.rate_buckets select clock_test.guest(1, 1), 'probe ' || i, now(), 1 from generate_series(10, 11) i;
+select is(retention_test.as_jobs('select game.purge_rows(2)'), '(2,t)', 'More throttles may follow');
 select ok(not exists (select from game.seen_fixes where expires_at < clock_timestamp()) and not exists (
   select from game.request_keys where expires_at < clock_timestamp()), 'Nothing expired survives');
 
@@ -88,12 +97,12 @@ select is(retention_test.pass('delete'), '', 'Results stay until the last moment
 select ok(clock_test.view(10, 1) ? 'result', 'They can still be read');
 select ok(position(clock_test.lobby(10)::text in retention_test.dump()) > 0 and position(clock_test.seat(10, 1)::text in retention_test.dump()) > 0,
   'Rows refer to the lobby');
--- A finished lobby whose deletion fails, one cancelled, one running and one waiting.
+-- A finished lobby whose deletion fails only at commit, one cancelled, one running and one waiting.
 select clock_test.make_match(k, 3) from generate_series(11, 12) k;
 select clock_test.make_lobby(13, 3);
 select game.cancel(clock_test.lobby(k), clock_timestamp(), 'PROBE') from generate_series(11, 12) k;
 create function pg_temp.refuse() returns trigger language plpgsql as $$ begin raise exception 'synthetic failure'; end $$;
-create trigger refuse before delete on game.lobbies for each row
+create constraint trigger refuse after delete on game.lobbies deferrable initially deferred for each row
   when (old.id = '10000000-0000-4000-8000-000000000011') execute function pg_temp.refuse();
 update game.lobbies set expires_at = clock_timestamp() - right(id::text, 2)::integer * interval '-1 millisecond' - interval '1 second'
   where id in (select clock_test.lobby(k) from unnest(array[1, 10, 11, 12, 13]) k);

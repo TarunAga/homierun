@@ -80,11 +80,12 @@ begin
 end $$;
 
 -- W06's handler returns the bare code. Add the delay here instead of copying
--- its body. Full and closed look the same.
+-- its body. Full and closed look the same. The app holds the leader's other
+-- controls while it waits, so keep this short.
 create or replace function api.start_match_v1(input jsonb) returns jsonb
 language sql security invoker set search_path = ''
 return (select case when r ->> 'code' = 'CAPACITY_REACHED'
-    then r || jsonb_build_object('retryAfterMs', 30000) else r end
+    then r || jsonb_build_object('retryAfterMs', 10000) else r end
   from game.start_match_v1(input) r);
 
 -- ---------------------------------------------------------------------------
@@ -148,9 +149,11 @@ begin
 end $$;
 
 -- Retry receipts, throttles and fix IDs expire on their own. Oldest first, at
--- most p_limit of each kind. Rows in use are left for the next batch.
+-- most p_limit of each kind. Rows in use are left for the next batch. Without
+-- fresh statistics the planner would sort the whole table for every batch, so
+-- hold it to the expiry index.
 create function game.purge_rows(p_limit integer) returns table (removed integer, more boolean)
-language plpgsql security definer set search_path = '' as $$
+language plpgsql security definer set search_path = '' set enable_sort = off as $$
 declare
   ts constant timestamptz := clock_timestamp();
   batch integer;
