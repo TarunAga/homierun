@@ -75,6 +75,45 @@ test('keeps sealed screens and cues identical for two players with the same GPS'
   expect(second).toEqual(first)
 })
 
+test('renders the same sealed screens when role, outcome and eligibility fields leak in', async ({ browser }) => {
+  async function record(query: Record<string, string>) {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const page = await context.newPage()
+    const screens: Record<string, string> = {}
+    const save = async (name: string) => {
+      screens[name] = (await page.locator('#root').innerHTML()).replace(/\d\d:\d\d/g, 'mm:ss')
+    }
+    await open(page, { phase: 'dispersal', remaining: '25', ...query })
+    await expect(page.getByText('GPS ready.')).toBeVisible()
+    await save('dispersal')
+    await page.evaluate(() => window.harness.set('sealed'))
+    await expect(page.getByRole('heading', { name: 'Round 1 of 5' })).toBeVisible()
+    await save('map')
+    await page.getByRole('button', { name: /^Vibration/ }).click()
+    await enterButton(page).click()
+    await expect(page.getByText('Keeping screen awake.')).toBeVisible()
+    await save('pocket')
+    // The next reply must not end sharing or Pocket Mode either.
+    const { syncs } = await counts(page)
+    await expect.poll(async () => (await counts(page)).syncs).toBeGreaterThan(syncs)
+    await expect(pocket(page).getByText('GPS ready.')).toBeVisible()
+    await save('pocket later')
+    await page.evaluate(() => { window.harness.visibility('hidden'); window.harness.advance(45_000) })
+    await page.evaluate(() => window.harness.visibility('visible'))
+    await expect(pocket(page).getByText(/GPS was not shared/)).toBeVisible()
+    await expect(pocket(page).getByText('GPS ready.')).toBeVisible()
+    await expect(page.getByText('Keeping screen awake.')).toBeVisible()
+    await save('after a hidden spell')
+    const { watches, locks } = await counts(page)
+    const result = { screens, watches, locks, cues: await cues(page) }
+    await context.close()
+    return result
+  }
+  const clean = await record({})
+  expect(Object.values(clean.screens).join()).not.toMatch(/tagger|hider|caught|You are out/i)
+  expect(await record({ leak: '1' })).toEqual(clean)
+})
+
 test('keeps Stop sharing in reach in Pocket Mode on a short landscape screen', async ({ page }, info) => {
   await page.setViewportSize({ width: 568, height: 320 })
   await open(page)

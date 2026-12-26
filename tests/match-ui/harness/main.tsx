@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../src/app/style.css'
-import { responseSchema, type Snapshot, type Transport } from '../../../src/contracts'
+import { responseSchema, type RpcResponse, type Snapshot, type Transport } from '../../../src/contracts'
 import { createBrowserLocationProvider } from '../../../src/location/browser'
 import { createBrowserWakeLock } from '../../../src/location/wakeLock'
 import { mountMap } from '../../../src/map/browser'
@@ -39,6 +39,14 @@ let online = true
 let errorCode: 'NOT_MEMBER' | null = null
 let resultsOnline = true
 
+// Secret fields the real transport would reject. The screens must not react to them even so.
+function leak(reply: RpcResponse): RpcResponse {
+  if (!params.has('leak') || !reply.ok || !reply.snapshot) return reply
+  const roster = reply.snapshot.roster.map(member => ({ ...member, role: 'hider', outcome: 'caught' }))
+  return { ...reply, snapshot: { ...reply.snapshot, roster, eligible: false, result: { winner: 'taggers' } } } as
+    unknown as RpcResponse
+}
+
 const fixtures = fixtureTransport(() => current, () => nowMs())
 const transport: Transport = {
   async ensureSession() {},
@@ -51,7 +59,7 @@ const transport: Transport = {
       return responseSchema.parse(commandReply(current, new Date(nowMs()).toISOString(), 'off'))
     }
     if (name === 'sync_v1') counts.syncs++
-    return fixtures.call(name, request, signal)
+    return leak(await fixtures.call(name, request, signal))
   },
 }
 

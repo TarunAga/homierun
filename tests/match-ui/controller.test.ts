@@ -665,6 +665,10 @@ describe('unavailable games', () => {
 })
 
 describe('sealed secrecy', () => {
+  // Fields a sealed snapshot must never carry. The screen must not react even if they appear.
+  const leaked = { eligible: false, result: { winner: 'taggers' }, roster: snapshots.sealed.roster.map(
+    member => ({ ...member, role: 'hider', outcome: 'caught' })) }
+
   async function record(selfSeatId: string, extra: object) {
     vi.setSystemTime(start)
     const app = setup()
@@ -686,6 +690,13 @@ describe('sealed secrecy', () => {
       await vi.advanceTimersByTimeAsync(16_000)
       await app.receive(view(snapshots.sealed))
     }
+    app.controller.enterPocket()
+    await app.visibility('hidden')
+    await vi.advanceTimersByTimeAsync(45_000)
+    await app.visibility('visible')
+    await app.receive(view(snapshots.sealed))
+    expect(app.controller.getState()).toMatchObject({ pocket: true, awaySeconds: 45, reveal: false })
+    log.push([app.location.starts, app.location.running, app.locks.requests, app.locks.live])
     app.controller.destroy()
     return log
   }
@@ -695,5 +706,10 @@ describe('sealed secrecy', () => {
     const second = await record(snapshots.sealed.roster[2]!.seatId, { eligible: false })
     expect(first.filter(entry => entry[0] === 'vibrate').length).toBeGreaterThan(3)
     expect(second).toEqual(first)
+  })
+
+  it('gives identical state and cues when role, outcome and eligibility fields leak in', async () => {
+    const { seatId } = snapshots.sealed.roster[1]!
+    expect(await record(seatId, leaked)).toEqual(await record(seatId, {}))
   })
 })
