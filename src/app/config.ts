@@ -20,10 +20,22 @@ function backendUrl(value = '') {
   }
 }
 
+/** A server key skips every access rule. Older ones are tokens that name their role. */
+function isServerKey(key: string) {
+  if (key.startsWith('sb_secret_')) return true
+  try {
+    const claims = JSON.parse(atob(key.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { role?: unknown }
+    return claims.role === 'service_role'
+  } catch {
+    return false
+  }
+}
+
 /** Names the public settings that are absent or unusable, so the page can say what to fix. */
 export function readConfig(env: PublicEnv): ConfigResult {
   const backend = backendUrl(env.VITE_SUPABASE_URL)
-  const publishableKey = env.VITE_SUPABASE_PUBLISHABLE_KEY
+  const key = env.VITE_SUPABASE_PUBLISHABLE_KEY
+  const publishableKey = key && !isServerKey(key) ? key : null
   const turnstileSiteKey = env.VITE_TURNSTILE_SITE_KEY || null
   if (!backend || !publishableKey || (!backend.local && !turnstileSiteKey)) {
     return { missing: [

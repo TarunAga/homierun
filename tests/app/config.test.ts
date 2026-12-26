@@ -24,6 +24,18 @@ describe('public configuration', () => {
     expect(readConfig({ ...local, VITE_SUPABASE_URL: url })).toEqual({ missing: ['VITE_SUPABASE_URL'] })
   })
 
+  const legacy = (role: string) =>
+    ['{"alg":"HS256"}', JSON.stringify({ iss: 'supabase', role }), 'x'].map(part => btoa(part).replace(/=+$/, '')).join('.')
+  it('refuses a server key, which must never be used in a browser', () => {
+    for (const key of ['sb_secret_synthetic', legacy('service_role')]) {
+      expect(readConfig({ ...local, VITE_SUPABASE_PUBLISHABLE_KEY: key }))
+        .toEqual({ missing: ['VITE_SUPABASE_PUBLISHABLE_KEY'] })
+    }
+    for (const key of ['sb_publishable_synthetic', legacy('anon'), 'a.b.c']) {
+      expect(readConfig({ ...local, VITE_SUPABASE_PUBLISHABLE_KEY: key })).toMatchObject({ config: { publishableKey: key } })
+    }
+  })
+
   it('names everything that is missing', () => {
     expect(readConfig({})).toEqual({ missing: ['VITE_SUPABASE_URL', 'VITE_SUPABASE_PUBLISHABLE_KEY'] })
   })
