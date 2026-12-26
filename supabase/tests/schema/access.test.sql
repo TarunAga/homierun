@@ -19,11 +19,22 @@ select ok(not exists (
   where relnamespace = 'game'::regnamespace and relkind in ('r','v')
   and has_table_privilege(who, c.oid, 'SELECT,INSERT,UPDATE,DELETE')
 ),'Neither guest role has raw data privileges');
+-- An RPC grants its invoker wrapper and the bound definer implementation
+-- together. Guests still have no game schema usage, checked below.
+select ok(not exists (
+  select from pg_proc p where p.pronamespace in ('game'::regnamespace,'api'::regnamespace)
+  and has_function_privilege('anon',p.oid,'execute')
+),'Logged-out callers cannot execute any function');
 select ok(not exists (
   select from pg_proc p where p.pronamespace = 'game'::regnamespace
-  and (has_function_privilege('authenticated',p.oid,'execute')
-       or has_function_privilege('anon',p.oid,'execute'))
-),'Internal functions cannot be called by guest roles');
+  and has_function_privilege('authenticated',p.oid,'execute')
+  and not (p.prosecdef and p.proowner = 'homierun_engine'::regrole and p.proname ~ '_v[0-9]+$'
+    and exists (select from pg_proc w where w.pronamespace = 'api'::regnamespace
+      and w.proname = p.proname and w.proargtypes = p.proargtypes and not w.prosecdef
+      and has_function_privilege('authenticated',w.oid,'execute')))
+),'Guests can execute only definer implementations bound to an api wrapper');
+select ok(not has_schema_privilege('authenticated','game','usage')
+  and not has_schema_privilege('anon','game','usage'),'Guest roles cannot name private functions');
 select ok(not has_schema_privilege('anon','api','usage') and
   has_schema_privilege('authenticated','api','usage'),'Only signed-in guests get API usage');
 select ok(not exists (select from pg_publication_tables where schemaname='game'
