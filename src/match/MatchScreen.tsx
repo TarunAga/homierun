@@ -8,8 +8,8 @@ import {
 import { createBrowserCueOutput, type CueOutput } from './cues'
 import { PocketMode } from './PocketMode'
 import {
-  awayText, edgeDistanceText, edgeInfo, edgeWarnings, eliminationText, formatRadius, formatSeconds, isLive, isSealed,
-  outcomeOf, outcomeText, phaseTitle, resultText, roundNumber, timerLabel, viewKind, type LiveSnapshot,
+  awayText, edgeDistanceText, edgeInfo, edgeWarnings, eliminationText, formatRadius, formatSeconds, isFirstBreak,
+  isLive, isSealed, outcomeOf, outcomeText, phaseTitle, resultText, selfRole, timerLabel, viewKind, type LiveSnapshot,
 } from './view'
 import './match.css'
 
@@ -57,10 +57,10 @@ function Roster({ snapshot }: { snapshot: Exclude<MatchState['snapshot'], null> 
 
 function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
   const taggers = snapshot.roster.filter(member => 'role' in member && member.role === 'tagger')
-  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
-  if (!self || !('role' in self)) return null
+  const role = selfRole(snapshot)
+  if (!role) return null
   return <section className="match__card" aria-labelledby="match-reveal">
-    <h2 id="match-reveal">{self.role === 'tagger' ? 'You are a tagger' : 'You are a hider'}</h2>
+    <h2 id="match-reveal">You are a {role}</h2>
     <p>{taggers.length === 1 ? 'Tagger' : 'Taggers'}: {taggers.map((member, index) =>
       <span key={member.seatId}>{index > 0 && ', '}<bdi className="match__name">{member.name}</bdi></span>)}</p>
   </section>
@@ -179,7 +179,7 @@ function Live({ state, snapshot, controller, ports, output }: {
       {state.awaySeconds !== null && !spectator
         && <p className="match__warning match__warning--urgent" role="status">{awayText(state.awaySeconds)}</p>}
 
-      {snapshot.phase === 'intermission' && roundNumber(snapshot) === 2 && <Reveal snapshot={snapshot} />}
+      {(isFirstBreak(snapshot) || state.reveal) && <Reveal snapshot={snapshot} />}
 
       {sharing && <section className="match__status" aria-label="Your position">
         <p className="match__distance">

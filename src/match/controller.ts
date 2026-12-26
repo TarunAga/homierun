@@ -4,7 +4,8 @@ import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { createCues, type CueKind, type CueOutput } from './cues'
 import {
-  announcement, edgeInfo, eliminationText, isEligible, isLive, isSealed, missedPlayMs, phaseKey, secondsLeft,
+  announcement, edgeInfo, eliminationText, isEligible, isFirstBreak, isLive, isSealed, missedPlayMs, phaseKey,
+  revealText, secondsLeft,
 } from './view'
 
 export type MatchPorts = Omit<GamePorts, 'wakeLock'> & { wakeLock: WakeLock | null }
@@ -38,6 +39,8 @@ export interface MatchState {
   announcement: string
   /** Seconds of play missed while the page was hidden, in rounds where that probably cost coverage. */
   awaySeconds: number | null
+  /** Roles are out and this player has not had a chance to see them on the map view yet. */
+  reveal: boolean
 }
 
 interface Options {
@@ -63,16 +66,19 @@ interface StopCommand {
 // The latest withdrawal of each lobby. It may outlive its screen, and a later consent must still cancel it.
 const withdrawals = new Map<string, AbortController>()
 
+// Each entry holds only a time, so that old ones can be removed.
 const stopPrefix = 'homierun:stopped:'
+const revealPrefix = 'homierun:reveal-seen:'
 // Longer than any match can last, including two hours in the lobby.
-const choiceLifetimeMs = 24 * 3600 * 1000
+const entryLifetimeMs = 24 * 3600 * 1000
 
-/** Removes choices for matches that ended while this device was not looking. */
-function dropOldChoices(storage: MatchStorage, keep: string) {
+/** Removes entries for matches that ended while this device was not looking. */
+function dropOldEntries(storage: MatchStorage, lobbyId: string) {
   const keys = Array.from({ length: storage.length ?? 0 }, (_, index) => storage.key?.(index))
   for (const key of keys) {
-    if (!key?.startsWith(stopPrefix) || key === keep) continue
-    if (!(Date.now() - Number(storage.getItem(key)) <= choiceLifetimeMs)) storage.removeItem(key)
+    if (!key?.startsWith(stopPrefix) && !key?.startsWith(revealPrefix)) continue
+    if (key.endsWith(lobbyId)) continue
+    if (!(Date.now() - Number(storage.getItem(key)) <= entryLifetimeMs)) storage.removeItem(key)
   }
 }
 
@@ -82,18 +88,21 @@ export function createMatchController({
   storageEvents = globalThis.window, visibility = globalThis.document, createId = () => crypto.randomUUID(),
 }: Options) {
   const stopKey = stopPrefix + lobbyId
-  function read() {
-    try { return Boolean(storage?.getItem(stopKey)) } catch { return false }
+  const revealKey = revealPrefix + lobbyId
+  function read(key = stopKey) {
+    try { return Boolean(storage?.getItem(key)) } catch { return false }
   }
-  try { if (storage) dropOldChoices(storage, stopKey) } catch { /* storage is blocked */ }
+  function write(key: string, on: boolean) {
+    try {
+      if (on) storage?.setItem(key, String(Date.now()))
+      else storage?.removeItem(key)
+    } catch { /* private mode: the choice still holds for this screen */ }
+  }
+  try { if (storage) dropOldEntries(storage, lobbyId) } catch { /* storage is blocked */ }
   // What the device storage held when this tab last looked. A difference means another tab changed it.
   let saved = read()
   function remember(stopped: boolean) {
-    try {
-      // The time only lets old entries be removed.
-      if (stopped) storage?.setItem(stopKey, String(Date.now()))
-      else storage?.removeItem(stopKey)
-    } catch { /* private mode: the choice still holds for this screen */ }
+    write(stopKey, stopped)
     saved = read()
   }
 
@@ -101,6 +110,7 @@ export function createMatchController({
     snapshot: null, connection: 'connecting', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', sound: 'off', vibration: false, announcement: '', awaySeconds: null,
+    reveal: false,
   }
   const listeners = new Set<() => void>()
   let watch: ReturnType<WatchLobby> | undefined
@@ -119,6 +129,8 @@ export function createMatchController({
   if (state.stopped !== 'no') renewStop()
   let resumed = false
   let hiddenAt: number | null = null
+  let revealShown = false
+  let revealSeen = read(revealKey)
   let lastKey: string | null = null
   const cues = createCues(cueOutput, ports.nowMs)
 
@@ -224,6 +236,7 @@ export function createMatchController({
     else if (!allowed || !visible) stopWatching()
     if (state.pocket && !allowed && state.snapshot) update({ pocket: false })
     wake?.setWanted(state.pocket)
+    showReveal()
     tick()
   }
 
@@ -251,6 +264,13 @@ export function createMatchController({
     if (edge === 'near' || edge === 'uncertain' || edge === 'outside') cue('boundary')
   }
 
+  /** Pocket Mode does not show roles, so the reveal waits until the player is back on the map. */
+  function showReveal() {
+    if (!state.reveal || state.pocket || revealShown) return
+    revealShown = true
+    write(revealKey, true)
+  }
+
   function accept(snapshot: Snapshot) {
     const previous = state.snapshot
     const key = phaseKey(snapshot)
@@ -258,8 +278,12 @@ export function createMatchController({
     lastKey = key
     const wasOut = isLive(previous) && !isEligible(previous)
     const eliminated = isLive(snapshot) && !wasOut ? eliminationText(snapshot) : ''
-    update({ snapshot, ...(changed || eliminated ? {
-      announcement: [eliminated, changed && announcement(snapshot)].filter(Boolean).join(' '),
+    // It stays up for the rest of the phase it was first shown in.
+    if (changed && revealShown) revealSeen = true
+    const reveal = isLive(snapshot) && !isSealed(snapshot) && !revealSeen
+    const missed = reveal && !state.reveal && !isFirstBreak(snapshot) && revealText(snapshot)
+    update({ snapshot, reveal, ...(changed || eliminated ? {
+      announcement: [eliminated, missed, changed && announcement(snapshot)].filter(Boolean).join(' '),
     } : {}) })
     // The last cue this player gets: mute() follows below.
     if (eliminated && previous) cue('out')
@@ -274,6 +298,7 @@ export function createMatchController({
     }
     if (snapshot.phase === 'finished' || snapshot.phase === 'cancelled') {
       remember(false)
+      write(revealKey, false)
       cancelStop()
     }
   }
@@ -441,6 +466,7 @@ export function createMatchController({
     exitPocket() {
       update({ pocket: false })
       wake?.setWanted(false)
+      showReveal()
     },
     retryWakeLock() { wake?.retry() },
     retryConnection() { void watch?.refresh() },

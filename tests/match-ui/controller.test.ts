@@ -495,6 +495,49 @@ describe('deadlines, hidden tabs and resume', () => {
   })
 })
 
+describe('a missed first break', () => {
+  const later = { ...snapshots.active, roundIndex: 3, revision: 16, deadline: '2026-12-15T10:13:26.000Z',
+    currentZone: { radiusM: 144.5, boundary: null }, nextZone: { radiusM: 122.825, boundary: null } }
+
+  it('shows the reveal once to a player who was away for it', async () => {
+    const device = deviceStore()
+    const app = await live(device.tab())
+    expect(app.controller.getState().reveal).toBe(false)
+    await app.visibility('hidden')
+    await app.visibility('visible')
+    await app.receive(snapshots.active)
+    expect(app.controller.getState().reveal).toBe(true)
+    expect(app.controller.getState().announcement).toBe('Taggers are revealed. You are a hider. Round 2 of 5 started.')
+    await app.receive({ ...snapshots.active, revision: 15 })
+    expect(app.controller.getState().reveal).toBe(true)
+    await app.receive(later)
+    expect(app.controller.getState().reveal).toBe(false)
+
+    const reopened = await live(device.tab(), later)
+    expect(reopened.controller.getState().reveal).toBe(false)
+    await reopened.receive(snapshots.finished)
+    expect(device.values.size).toBe(0)
+  })
+
+  it('does not repeat the reveal for a player who saw it in the break', async () => {
+    const app = await live(undefined, snapshots.intermission)
+    expect(app.controller.getState().reveal).toBe(true)
+    await app.receive(snapshots.active)
+    expect(app.controller.getState().reveal).toBe(false)
+  })
+
+  it('keeps the reveal for a player who spent the break in Pocket Mode', async () => {
+    const app = await live()
+    app.controller.enterPocket()
+    await app.receive(snapshots.intermission)
+    await app.receive(snapshots.active)
+    app.controller.exitPocket()
+    expect(app.controller.getState().reveal).toBe(true)
+    await app.receive(later)
+    expect(app.controller.getState().reveal).toBe(false)
+  })
+})
+
 describe('elimination after the reveal', () => {
   const out = (snapshot: typeof snapshots.active | typeof snapshots.intermission) => ({
     ...snapshot, eligible: false, revision: snapshot.revision + 1,

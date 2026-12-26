@@ -27,12 +27,16 @@ export function roundNumber(snapshot: LiveSnapshot) {
   return index < 0 ? null : index + 1
 }
 
+/** The first break is where the server publishes roles. */
+export function isFirstBreak(snapshot: LiveSnapshot) {
+  return snapshot.phase === 'intermission' && roundNumber(snapshot) === 2
+}
+
 export function viewKind(snapshot: Snapshot | null): ViewKind {
   if (!snapshot) return 'loading'
   if (!isLive(snapshot)) return snapshot.phase as 'waiting' | 'finished' | 'cancelled'
   if (!isEligible(snapshot)) return 'spectator'
-  // The first break is where the server publishes roles.
-  if (snapshot.phase === 'intermission' && roundNumber(snapshot) === 2) return 'reveal'
+  if (isFirstBreak(snapshot)) return 'reveal'
   return snapshot.phase
 }
 
@@ -80,11 +84,23 @@ export function eliminationText(snapshot: LiveSnapshot) {
     + 'Location sharing has stopped. You can keep watching.'
 }
 
+/** The player's own role, once the server has published it. */
+export function selfRole(snapshot: LiveSnapshot) {
+  if (isSealed(snapshot)) return null
+  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
+  return self && 'role' in self ? self.role as 'tagger' | 'hider' : null
+}
+
+export function revealText(snapshot: LiveSnapshot) {
+  const role = selfRole(snapshot)
+  return `Taggers are revealed.${role ? ` You are a ${role}.` : ''}`
+}
+
 export function announcement(snapshot: Snapshot) {
   if (snapshot.phase === 'dispersal') return 'Spread out. Round one starts soon.'
   if (snapshot.phase === 'active') return `${phaseTitle(snapshot)} started.`
   if (snapshot.phase === 'intermission') {
-    const reveal = roundNumber(snapshot) === 2 ? 'Round one is over. Taggers are revealed.' : ''
+    const reveal = isFirstBreak(snapshot) ? `Round one is over. ${revealText(snapshot)}` : ''
     // Spectators may go anywhere.
     if (!isEligible(snapshot)) return reveal || 'Break between rounds.'
     return `${reveal || 'Break.'} Move inside the new boundary.`

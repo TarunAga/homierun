@@ -328,6 +328,20 @@ test('reveals roles together and turns an eliminated player into a spectator', a
   await shot(page, info, 'spectator')
 })
 
+test('shows the reveal once to a player who missed the first break', async ({ page }) => {
+  await open(page)
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+  await page.evaluate(() => window.harness.visibility('hidden'))
+  await page.evaluate(() => { window.harness.set('active'); window.harness.visibility('visible') })
+  await expect(page.getByRole('heading', { name: 'Round 2 of 5' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'You are a hider' })).toBeVisible()
+  await expect(page.getByText('Tagger: Aster')).toBeVisible()
+  await page.reload()
+  await page.evaluate(() => window.harness.set('active'))
+  await expect(page.getByRole('heading', { name: 'Round 2 of 5' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'You are a hider' })).toHaveCount(0)
+})
+
 test('shows one-round, incomplete and cancelled endings', async ({ page }, info) => {
   const oneRound = { phase: 'sealed', patch: JSON.stringify({
     settings: { ...snapshots.sealed.settings, roundSeconds: [120], breakSeconds: [] }, nextZone: null,
