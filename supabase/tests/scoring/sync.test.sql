@@ -28,7 +28,7 @@ from (values (null::jsonb), ('[1]'), (pg_temp.input() - 'knownRevision'), (pg_te
   (pg_temp.input('{"roundIndex":0}')), (pg_temp.input('{"roundIndex":11}')), (pg_temp.input('{"roundIndex":1e300}')),
   (pg_temp.input('{"fix":null}')), (pg_temp.input('{"fix":[]}')), (pg_temp.input('{"fix":{}}'))) v(body);
 select is(pg_temp.sync(pg_temp.fresh(change::jsonb)), '{"ok":false,"code":"INVALID_INPUT"}', 'Impossible reading: ' || change)
-from unnest(array['{"lat":90.0001}', '{"lat":-91}', '{"lng":180.5}', '{"lng":-181}', '{"lat":"0"}', '{"lat":null}', '{"lat":1e400}',
+from unnest(array['{"lat":90.0001}', '{"lat":-91}', '{"lng":180.5}', '{"lng":-181}', '{"lat":"0"}', '{"lat":null}', '{"lat":1e400}', '{"lat":1e-400}', '{"lng":1e-400}',
   '{"accuracyM":0}', '{"accuracyM":-5}', '{"accuracyM":1e400}', '{"accuracyM":1e-400}', '{"accuracyM":null}', '{"fixId":"1"}',
   '{"speed":1}', '{"capturedAt":"2026-02-30T10:00:00.000Z"}', '{"capturedAt":"2026-01-01T10:00:00Z"}',
   '{"capturedAt":"2026-01-01T10:00:00.000+02:00"}', '{"capturedAt":"infinity"}', '{"capturedAt":1767261600000}']) change;

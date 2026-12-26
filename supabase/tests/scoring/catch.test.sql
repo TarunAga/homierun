@@ -61,7 +61,8 @@ select is(scoring_test.outcomes(15), null, 'Score nothing');
 -- Spacing and expiry
 select is(pg_temp.play(16, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,41.999,41.999,5},{1,24,43,43,5}}'), 'none', 'One player moved on by under 2 s');
 select is(pg_temp.play(17, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,42,42,5},{1,24,42,42,5}}'), '01 caught', 'Both by exactly 2 s');
-select is(pg_temp.play(18, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,48,48,5},{1,24,50,50,5}}'), 'none', 'A lone reading 8 s later breaks the pair');
+select is(pg_temp.play(18, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,48,48,5},{1,24,50,50,5}}'), '01 caught', 'Captures far apart prove nothing, so the pair waits for the slower phone');
+select is(pg_temp.play(37, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,43,43,5},{2,0,46,46,5},{1,24,46,46,5}}'), '01 caught', 'A phone reporting every 6 s next to one reporting every 3 s');
 select is(pg_temp.play(19, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,45,45,5},{1,24,50,50,5}}'), '01 caught', 'Confirmed 10 s after the first');
 select is(pg_temp.play(20, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,45,45,5},{1,24,50.001,50,5}}'), 'none', 'Expired just past 10 s');
 select is(pg_temp.pairs(20), 1::bigint, 'That observation starts a new streak');

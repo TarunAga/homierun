@@ -52,6 +52,8 @@ begin
   if game.live_uuid(fix -> 'fixId') is null
     or game.live_number(fix -> 'lat', -90, 90) is null or game.live_number(fix -> 'lng', -180, 180) is null
     or game.live_number(fix -> 'accuracyM', 0, 1.7976931348623157e308) is null
+    -- The casts refuse values too small for float8, which would otherwise fail later.
+    or (fix ->> 'lat')::float8 is null or (fix ->> 'lng')::float8 is null
     or (fix ->> 'accuracyM')::float8 <= 0
     or jsonb_typeof(fix -> 'capturedAt') <> 'string' or fix ->> 'capturedAt' !~
       '^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}Z$'
@@ -213,7 +215,6 @@ begin
     if not found or (case
       when greatest(tagger.accuracy_m, hider.accuracy_m) > limit_m
         or least(tagger.captured_at, hider.captured_at) < p_now - interval '10 seconds'
-        or greatest(tagger.captured_at, hider.captured_at) - least(tagger.captured_at, hider.captured_at) > interval '5 seconds'
         or not gis.st_dwithin(tagger.position, hider.position, catch_m) then true
       when own_role = 'tagger' then game.zone_side(p_settings, zone.radius_m, hider.position, hider.accuracy_m) <> 'inside'
       else game.zone_side(p_settings, zone.radius_m, tagger.position, tagger.accuracy_m) <> 'inside' end)
@@ -221,6 +222,11 @@ begin
       delete from game.pair_evidence where match_id = p_match_id
         and tagger_seat_id = case own_role when 'tagger' then p_seat_id else rival.seat_id end
         and hider_seat_id = case own_role when 'tagger' then rival.seat_id else p_seat_id end;
+      continue;
+    end if;
+    -- Captures over 5 s apart cannot be compared, but do not show the players
+    -- separated either. Keep any first observation and wait for the slower phone.
+    if greatest(tagger.captured_at, hider.captured_at) - least(tagger.captured_at, hider.captured_at) > interval '5 seconds' then
       continue;
     end if;
 
