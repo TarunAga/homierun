@@ -117,15 +117,20 @@ select ok(m.park_outline is not null and (select count(*) from game.rounds r whe
 select is((select format('%s of %s', count(*) filter (where role = 'tagger'), count(distinct seat_id))
   from game.assignments where lobby_id = clock_test.lobby(k)), want, 'Exactly ' || want)
   from (values (5, '2 of 3'), (6, '3 of 10'), (7, '19 of 20'), (8, '4 of 20')) v(k, want);
--- Undo and repeat one start. Missing a seat 60 times running has odds near 1e-10.
+-- Undo and repeat one start from the same seed. random() would draw the same
+-- tagger every time. Missing a seat 60 times running has odds near 1e-10.
 create function pg_temp.draw() returns uuid language plpgsql as $$
 begin
+  perform setseed(0.25);
   perform pg_temp.go(13);
   raise exception using errcode = 'HR999',
     message = (select seat_id from game.assignments where lobby_id = clock_test.lobby(13) and role = 'tagger');
 exception when sqlstate 'HR999' then return sqlerrm::uuid;
 end $$;
-select is((select count(distinct pg_temp.draw()) from generate_series(1, 60)), 3::bigint, 'Any player can be drawn as tagger');
+select is((select count(distinct pg_temp.draw()) from generate_series(1, 60)), 3::bigint,
+  'Any player can be drawn, whatever the random() seed');
+select ok(prosrc ~ 'gen_random_uuid\(\) as key' and prosrc !~* '\m(random|random_normal|setseed)\s*\(',
+  'Sort keys come from the cryptographic source') from pg_proc where oid = 'game.clock_start(uuid,timestamptz)'::regprocedure;
 
 -- A refused command still commits transitions that were due.
 select pg_temp.fails(pg_temp.go(12, 1, '{"expectedRevision":11}'), 'PHASE_CHANGED', 'Starting an old match is refused');
