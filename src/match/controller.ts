@@ -1,5 +1,5 @@
 import type { Availability, Fix, GamePorts, RpcResponse, Snapshot, WakeLock } from '../contracts'
-import type { WatchOptions } from '../transport'
+import { TransportError, type WatchOptions } from '../transport'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { createCues, type CueKind, type CueOutput } from './cues'
@@ -52,6 +52,17 @@ interface Options {
 }
 
 const coverageGapS = 30
+
+interface StopCommand {
+  requestId: string
+  abort: AbortController
+  inFlight: boolean
+  /** From performance.now(). The server may ask for a delay before a retry. */
+  notBefore: number
+}
+// The latest withdrawal of each lobby. It may outlive its screen, and a later consent must still cancel it.
+const withdrawals = new Map<string, AbortController>()
+
 const stopPrefix = 'homierun:stopped:'
 // Longer than any match can last, including two hours in the lobby.
 const choiceLifetimeMs = 24 * 3600 * 1000
@@ -104,8 +115,8 @@ export function createMatchController({
   let watching = false
   let fix: Fix | null = null
   let availability: Availability | null = null
-  let stopRequest: string | null = state.stopped === 'no' ? null : createId()
-  let stopInFlight = false
+  let stop: StopCommand | null = null
+  if (state.stopped !== 'no') renewStop()
   let resumed = false
   let hidden: { at: number, duringRound: boolean } | null = null
   let lastKey: string | null = null
@@ -122,6 +133,19 @@ export function createMatchController({
     if (!changed) return
     state = { ...state, ...patch }
     listeners.forEach(listener => listener())
+  }
+
+  function cancelStop() {
+    withdrawals.get(lobbyId)?.abort()
+    withdrawals.delete(lobbyId)
+    stop = null
+  }
+
+  /** Replaces any earlier command, so an old retry can never act on a newer choice. */
+  function renewStop() {
+    cancelStop()
+    stop = { requestId: createId(), abort: new AbortController(), inFlight: false, notBefore: 0 }
+    withdrawals.set(lobbyId, stop.abort)
   }
 
   function participating() {
@@ -242,7 +266,10 @@ export function createMatchController({
     if (!isLive(snapshot) || !isEligible(snapshot)) {
       if (snapshot.phase !== 'waiting') mute()
     }
-    if (snapshot.phase === 'finished' || snapshot.phase === 'cancelled') remember(false)
+    if (snapshot.phase === 'finished' || snapshot.phase === 'cancelled') {
+      remember(false)
+      cancelStop()
+    }
   }
 
   function onReply(reply: RpcResponse) {
@@ -297,7 +324,7 @@ export function createMatchController({
 
   /** Ends sharing on this screen at once. */
   function withdraw() {
-    stopRequest = createId()
+    renewStop()
     consented = false
     stopWatching()
     watch?.discardFixes()
@@ -316,27 +343,31 @@ export function createMatchController({
       withdraw()
       if (visible) void sendStop()
     } else if (state.stopped !== 'no') {
-      stopRequest = null
+      cancelStop()
       update({ stopped: 'no', needsConsent: true })
       reconcile()
     }
   }
 
   async function sendStop() {
-    if (destroyed || stopInFlight || !stopRequest) return
-    const requestId = stopRequest
-    stopInFlight = true
+    const command = stop
+    if (!command || command.inFlight || performance.now() < command.notBefore) return
+    command.inFlight = true
     update({ stopped: 'sending' })
-    let confirmed = false
+    let confirmed: boolean
     try {
-      const reply = await ports.transport.call('stop_tracking_v1', { input: { lobbyId, requestId } })
+      const reply = await ports.transport.call('stop_tracking_v1',
+        { input: { lobbyId, requestId: command.requestId } }, command.abort.signal)
       confirmed = reply.ok || reply.code === 'NOT_MEMBER'
-    } catch { /* retried after the next successful sync */ }
-    stopInFlight = false
-    // The player may have chosen to share again while this was in flight.
-    if (stopRequest === requestId) update({ stopped: confirmed ? 'confirmed' : 'unconfirmed' })
-    // A newer withdrawal that had to wait goes out now, under its own ID.
-    else if (stopRequest) void sendStop()
+      if (!reply.ok) command.notBefore = performance.now() + (reply.retryAfterMs ?? 0)
+    } catch (error) {
+      // The server did accept it: a newer sync only made the attached snapshot old.
+      confirmed = error instanceof TransportError && error.code === 'SUPERSEDED'
+      // Anything else is retried after the next successful sync.
+    }
+    command.inFlight = false
+    // The player may have shared or stopped again meanwhile.
+    if (stop === command) update({ stopped: confirmed ? 'confirmed' : 'unconfirmed' })
   }
 
   function onVisibility() {
@@ -371,6 +402,8 @@ export function createMatchController({
       if (destroyed) return
       stopWatching()
       destroyed = true
+      // Best effort: one last try, and a command already on its way is left to finish.
+      if (state.snapshot && state.stopped === 'unconfirmed') void sendStop()
       clearInterval(timer)
       visibility.removeEventListener('visibilitychange', onVisibility)
       storageEvents?.removeEventListener('storage', adoptChoice)
@@ -382,7 +415,7 @@ export function createMatchController({
     /** Explicit consent, including sharing again after Stop sharing. Call from a tap. */
     shareLocation() {
       consented = true
-      stopRequest = null
+      cancelStop()
       remember(false)
       update({ stopped: 'no', needsConsent: false, permission: null })
       // A denied watch has to be started again from scratch.

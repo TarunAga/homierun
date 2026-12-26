@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Availability, Fix, RpcResponse, Snapshot } from '../../src/contracts'
 import { createMatchController, type MatchStorage } from '../../src/match/controller'
 import type { CueOutput } from '../../src/match/cues'
-import type { WatchOptions } from '../../src/transport'
+import { TransportError, type WatchOptions } from '../../src/transport'
 import { snapshots } from '../fixtures/snapshots'
 import { commandReply } from './replies'
 
@@ -224,20 +224,84 @@ describe('location lifecycle', () => {
     expect(second).not.toBe(first)
   })
 
-  it('sends a later withdrawal as soon as an earlier one still in flight settles', async () => {
+  // A server that never answers, as the real transport behaves until its signal is aborted.
+  const hang = (_name: string, _request?: unknown, signal?: AbortSignal) =>
+    new Promise<RpcResponse>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  const signals = (calls: unknown[][]) => calls.map(call => (call[2] as AbortSignal).aborted)
+
+  it('cancels a held withdrawal when the player shares again', async () => {
     const app = await live()
-    let lose = () => {}
-    app.call.mockImplementationOnce(() => new Promise<RpcResponse>((_resolve, reject) => {
-      lose = () => reject(new Error('reply lost'))
-    }))
+    app.call.mockImplementationOnce(hang)
+    app.controller.stopSharing()
+    app.controller.shareLocation()
+    expect(signals(app.call.mock.calls)).toEqual([true])
+    await app.receive(snapshots.sealed)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(app.call).toHaveBeenCalledTimes(1)
+    expect(app.controller.getState().stopped).toBe('no')
+    expect(app.location.running).toBe(1)
+  })
+
+  it('sends a newer withdrawal at once under its own requestId and cancels the held one', async () => {
+    const app = await live()
+    app.call.mockImplementationOnce(hang)
     app.controller.stopSharing()
     app.controller.shareLocation()
     app.controller.stopSharing()
-    expect(app.call).toHaveBeenCalledTimes(1)
-    lose()
+    expect(app.call).toHaveBeenCalledTimes(2)
+    expect(signals(app.call.mock.calls)).toEqual([true, false])
     await vi.advanceTimersByTimeAsync(0)
     const [first, second] = stopIds(app.call.mock.calls)
     expect(second).not.toBe(first)
+    expect(app.controller.getState().stopped).toBe('confirmed')
+  })
+
+  it('tries once more on unmount, lets a held withdrawal finish, and cancels it on a later consent', async () => {
+    const app = await live()
+    app.call.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(hang)
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(0)
+    app.controller.destroy()
+    expect(app.call).toHaveBeenCalledTimes(2)
+    const [first, retry] = stopIds(app.call.mock.calls)
+    expect(retry).toBe(first)
+    expect(signals(app.call.mock.calls)[1]).toBe(false)
+
+    const next = await live()
+    next.controller.shareLocation()
+    expect(signals(app.call.mock.calls)[1]).toBe(true)
+  })
+
+  it('sends nothing on unmount once the server has confirmed', async () => {
+    const app = await live()
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(0)
+    app.controller.destroy()
+    expect(app.call).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for retryAfterMs before retrying a withdrawal', async () => {
+    const app = await live()
+    app.call.mockResolvedValueOnce({ ok: false, code: 'RATE_LIMITED', retryAfterMs: 7_000 })
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(6_999)
+    await app.receive(snapshots.sealed)
+    expect(app.call).toHaveBeenCalledTimes(1)
+    expect(app.controller.getState().stopped).toBe('unconfirmed')
+    await vi.advanceTimersByTimeAsync(1)
+    await app.receive(snapshots.sealed)
+    const [first, retry] = stopIds(app.call.mock.calls)
+    expect(retry).toBe(first)
+    expect(app.controller.getState().stopped).toBe('confirmed')
+  })
+
+  it('counts a reply overtaken by a newer sync as confirmed', async () => {
+    const app = await live()
+    app.call.mockRejectedValueOnce(new TransportError('SUPERSEDED'))
+    app.controller.stopSharing()
+    await vi.advanceTimersByTimeAsync(0)
     expect(app.controller.getState().stopped).toBe('confirmed')
   })
 
