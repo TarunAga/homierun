@@ -9,7 +9,7 @@ set role homierun_engine;
 -- return a canonical value, or null for anything the contract rejects.
 -- ---------------------------------------------------------------------------
 create function game.failure(p_code text, p_retry_after_ms integer default null) returns jsonb
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return jsonb_strip_nulls(jsonb_build_object(
   'ok', false, 'code', p_code, 'retryAfterMs', p_retry_after_ms));
 
@@ -82,7 +82,7 @@ begin
 end $$;
 
 create function game.normalize_fix(p_fix jsonb) returns jsonb
-language plpgsql immutable set search_path = '' set extra_float_digits = 1 as $$
+language plpgsql stable set search_path = '' set extra_float_digits = 1 as $$
 declare fix jsonb;
 begin
   if not game.has_keys(p_fix, '{fixId,lat,lng,accuracyM,capturedAt}')
@@ -102,7 +102,7 @@ end $$;
 -- One closed GeoJSON ring with 3-100 distinct vertices. PostGIS checks the
 -- topology and playable area in zone_schedule.
 create function game.normalize_outline(p_outline jsonb) returns jsonb
-language plpgsql immutable set search_path = '' set extra_float_digits = 1 as $$
+language plpgsql stable set search_path = '' set extra_float_digits = 1 as $$
 declare
   ring jsonb := p_outline #> '{coordinates,0}';
   size integer;
@@ -163,7 +163,7 @@ begin
 end $$;
 
 create function game.normalize_settings(p_settings jsonb) returns jsonb
-language plpgsql immutable set search_path = '' set extra_float_digits = 1 as $$
+language plpgsql stable set search_path = '' set extra_float_digits = 1 as $$
 declare
   settings jsonb;
   start_mm float8;
@@ -232,12 +232,12 @@ end $$;
 -- line on that plane, which is the short way round on the ground.
 -- ---------------------------------------------------------------------------
 create function game.to_local(p_shape gis.geometry, p_center jsonb) returns gis.geometry
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return gis.st_transform(p_shape, '+proj=longlat +datum=WGS84 +no_defs',
   format('+proj=aeqd +lat_0=%s +lon_0=%s +datum=WGS84 +units=m', p_center ->> 'lat', p_center ->> 'lng'));
 
 create function game.from_local(p_shape gis.geometry, p_center jsonb) returns gis.geometry
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return gis.st_setsrid(gis.st_transform(p_shape,
   format('+proj=aeqd +lat_0=%s +lon_0=%s +datum=WGS84 +units=m', p_center ->> 'lat', p_center ->> 'lng'),
   '+proj=longlat +datum=WGS84 +no_defs'), 4326);
@@ -246,7 +246,7 @@ return gis.st_setsrid(gis.st_transform(p_shape,
 -- simple ring around the centre. Edges further than 100 km from the centre
 -- would no longer match the line a map draws, so refuse them.
 create function game.local_outline(p_settings jsonb) returns gis.geometry
-language plpgsql immutable set search_path = '' as $$
+language plpgsql stable set search_path = '' as $$
 declare
   outline jsonb := nullif(p_settings -> 'parkOutline', 'null');
   origin constant gis.geometry := gis.st_point(0, 0);
@@ -267,7 +267,7 @@ end $$;
 -- Metres from a position to the nearest outline edge, negative outside. Null
 -- without an outline. Check the circle separately with a geography distance.
 create function game.perimeter_margin(p_settings jsonb, p_lat float8, p_lng float8) returns float8
-language plpgsql immutable set search_path = '' as $$
+language plpgsql stable set search_path = '' as $$
 declare
   park gis.geometry := game.local_outline(p_settings);
   place gis.geometry;
@@ -285,14 +285,14 @@ end $$;
 create function game.zone_schedule(p_settings jsonb)
 returns table (round_index integer, radius_m numeric, clipped_zone gis.geometry, min_break_seconds integer,
   break_seconds integer, starts_offset_s integer, ends_offset_s integer)
-language plpgsql immutable set search_path = '' as $$
+language plpgsql stable set search_path = '' as $$
 declare
   settings constant jsonb := game.normalize_settings(p_settings);
   origin constant gis.geometry := gis.st_point(0, 0);
   park gis.geometry;
   zone gis.geometry;
-  zones gis.geometry[] := '{}';
-  previous_area float8 := 'Infinity';
+  zones gis.geometry[];
+  previous_area float8 := float8 'Infinity';
   step record;
 begin
   if settings is null then return; end if;
@@ -332,7 +332,7 @@ language sql immutable set search_path = ''
 return case when jsonb_typeof(p_value) = 'string' and p_value #>> '{}' ~ p_pattern then p_value #>> '{}' end;
 
 create function game.parse_create(p_input jsonb) returns jsonb
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return case when game.has_keys(p_input, '{requestId,name,settings,inviteToken,joinCode}')
   then game.complete(jsonb_build_object(
     'requestId', game.wire_uuid(p_input -> 'requestId'),
@@ -342,7 +342,7 @@ return case when game.has_keys(p_input, '{requestId,name,settings,inviteToken,jo
     'joinCode', game.wire_text(p_input -> 'joinCode', '^[A-HJ-NP-Z2-9]{8}$'))) end;
 
 create function game.parse_join(p_input jsonb) returns jsonb
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return game.complete(jsonb_build_object(
     'requestId', game.wire_uuid(p_input -> 'requestId'),
     'name', game.normalize_name(p_input -> 'name'))
@@ -353,17 +353,17 @@ return game.complete(jsonb_build_object(
     end);
 
 create function game.parse_preview(p_input jsonb) returns jsonb
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return case when game.has_keys(p_input, '{requestId,settings}')
   then game.complete(jsonb_build_object(
     'requestId', game.wire_uuid(p_input -> 'requestId'),
     'settings', game.normalize_settings(p_input -> 'settings'))) end;
 
 create function game.parse_manage(p_input jsonb) returns jsonb
-language plpgsql immutable set search_path = '' as $$
+language plpgsql stable set search_path = '' as $$
 declare
   fields text[];
-  extra jsonb := '{}';
+  extra jsonb := jsonb '{}';
 begin
   case p_input ->> 'action'
     when 'replace_settings' then
@@ -389,7 +389,7 @@ begin
 end $$;
 
 create function game.parse_ready(p_input jsonb) returns jsonb
-language sql immutable set search_path = ''
+language sql stable set search_path = ''
 return case when p_input -> 'ready' = to_jsonb(game.has_keys(p_input,
     '{requestId,lobbyId,settingsVersion,ready,fix}'))
     and game.has_keys(p_input, '{requestId,lobbyId,settingsVersion,ready}', '{fix}')
@@ -402,7 +402,7 @@ return case when p_input -> 'ready' = to_jsonb(game.has_keys(p_input,
       else '{}' end) end;
 
 create function game.parse_command(p_operation text, p_input jsonb) returns jsonb
-language plpgsql immutable set search_path = '' as $$
+language plpgsql stable set search_path = '' as $$
 begin
   -- A full settings payload with 100 vertices takes a few kilobytes.
   if p_input is null or pg_column_size(p_input) > 65536 then return null; end if;
@@ -552,7 +552,7 @@ create function game.manage_lobby(p_command jsonb, p_seat_id uuid, p_now timesta
 language plpgsql set search_path = '' as $$
 declare
   action constant text := p_command ->> 'action';
-  target constant uuid := p_command ->> 'targetSeatId';
+  target constant uuid := (p_command ->> 'targetSeatId')::uuid;
   lobby game.lobbies;
   token bytea;
   code bytea;
@@ -607,10 +607,10 @@ end $$;
 create function game.preflight_passes(p_settings jsonb, p_fix jsonb, p_now timestamptz) returns boolean
 language plpgsql set search_path = '' as $$
 declare
-  accuracy constant float8 := p_fix ->> 'accuracyM';
-  captured constant timestamptz := p_fix ->> 'capturedAt';
-  lat constant float8 := p_fix ->> 'lat';
-  lng constant float8 := p_fix ->> 'lng';
+  accuracy constant float8 := (p_fix ->> 'accuracyM')::float8;
+  captured constant timestamptz := (p_fix ->> 'capturedAt')::timestamptz;
+  lat constant float8 := (p_fix ->> 'lat')::float8;
+  lng constant float8 := (p_fix ->> 'lng')::float8;
 begin
   return captured between p_now - interval '10 seconds' and p_now + interval '2 seconds'
     and accuracy <= least(15, (p_settings ->> 'catchM')::float8 / 2)
@@ -627,8 +627,8 @@ declare
   lobby game.lobbies;
   player game.members;
   fix constant jsonb := p_command -> 'fix';
-  captured constant timestamptz := fix ->> 'capturedAt';
-  ready constant boolean := p_command -> 'ready';
+  captured constant timestamptz := (fix ->> 'capturedAt')::timestamptz;
+  ready constant boolean := (p_command ->> 'ready')::boolean;
 begin
   if p_seat_id is null then perform game.reject('NOT_MEMBER'); end if;
   select * into strict lobby from game.lobbies where id = (p_command ->> 'lobbyId')::uuid;
@@ -727,7 +727,7 @@ begin
   else
     -- Checks membership before waiting for the lobby and again afterwards.
     select m.seat_id, m.locked_at into seat, ts from game.lock_member((command ->> 'lobbyId')::uuid) m;
-    if found then held := command ->> 'lobbyId'; end if;
+    if found then held := (command ->> 'lobbyId')::uuid; end if;
   end if;
   if held is not null then perform game.settle_due(held, ts); end if;
 
