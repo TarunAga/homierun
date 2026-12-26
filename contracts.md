@@ -14,12 +14,20 @@ W00 makes these wire choices for review before downstream work begins.
 | --- | --- | --- | --- |
 | Shared types and fixtures | W00 | W01–W13 | Version manifest, request and response shapes, phase snapshots, sealed payload rejection and synthetic time |
 | Identity and transport | W02 | W07, W08, W11 | Session recovery, idempotent commands, revision ordering, deadline sync and typed errors |
-| Location, wake lock and map | W03 | W07, W08 | Permission state, start and stop, fresh readings, wake-lock release, boundary preview and rendering pause |
+| Location, wake lock and map | W03 | W07, W08 | Permission state, start and stop, fresh readings, wake-lock release, boundary preview and rendering pause. `GamePorts.wakeLock` is null when the browser has none. |
 | Private database helpers | W01 | W05, W06, W09, W10 | Actor checks, membership, lock order, throttling, retry receipts and test clock isolation |
 | Lobby and preflight | W05 | W07, W09 | Create, join, manage, preview, ready and resume lookup. Use the same geometry validation at preview and start. |
 | Match clock and snapshots | W06 | W08, W09, W10 | Phase transitions, public revision, sealed projection, reveal and terminal results |
 | Live commands | W09 | W02, W08, W11 | Sync, resume and withdrawal through the shared API. Cover stale rounds, retry safety and coverage gaps. |
 | Scheduled maintenance | W10 | W11, W14 | Shared transition logic, expiration, activity protection and operational checks |
+
+## App wiring
+
+W11 creates the real providers once per page in [src/app/game.ts](src/app/game.ts) and passes the same `ports` and `watchLobby` to every screen. A second instance would add a second guest session, sync loop or GPS watch.
+
+- [src/app/screens.tsx](src/app/screens.tsx) maps routes to screens. `/match/:id` and `/results/:id` share one element, so finishing a match does not remount it. Each screen moves to the route that fits the server's phase.
+- `homierun:stopped:<lobbyId>` in `localStorage` records Stop sharing for one lobby. The lobby and match screens both use it through [consent.ts](src/location/consent.ts), and GPS never restarts by itself while it is set.
+- [production-markers.json](ops/production-markers.json) lists text that must never reach a production build. Add an entry with every new diagnostic screen or fixture.
 
 ## Change procedure
 
