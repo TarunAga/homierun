@@ -7,7 +7,7 @@ select no_plan();
 select clock_test.make_lobby(1, 3, '{"internalNote":"never send","parkOutline":null}');
 select clock_test.make_match(2, 4);
 select clock_test.make_match(3, 3, '{"roundSeconds":[60]}');
-select clock_test.make_match(4, 3, '{"parkOutline":{"type":"Polygon","extra":1,
+select clock_test.make_match(4, 3, '{"parkOutline":{"type":"Polygon",
   "coordinates":[[[-0.001,-0.01],[0.01,-0.01],[0.01,0.01],[-0.001,0.01],[-0.001,-0.01]]]}}');
 create function pg_temp.sealed(p_phase text, p_extra jsonb) returns jsonb language sql as $$
   select jsonb_build_object('lobbyId', clock_test.lobby(2), 'leaderSeatId', clock_test.seat(2, 1),
@@ -75,6 +75,7 @@ select ok(v #>> '{currentZone,boundary,type}' = 'Polygon'
   and jsonb_array_length(v #> '{currentZone,boundary,coordinates}') = 1
   and v #> '{currentZone,boundary,coordinates,0,0}' = v #> '{currentZone,boundary,coordinates,0,-1}',
   'A clipped zone is one closed GeoJSON ring') from clock_test.view(4, 1) v;
+update game.lobbies set settings = jsonb_set(settings, '{parkOutline,extra}', '1') where id = clock_test.lobby(4);
 select ok(not (clock_test.view(4, 1) #> '{settings,parkOutline}') ? 'extra', 'Park outline carries allowed keys only');
 
 -- Envelope
