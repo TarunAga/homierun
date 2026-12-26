@@ -114,14 +114,16 @@ select is(pg_temp.code(pg_temp.rpc(1, 'join_lobby_v1', pg_temp.join_input('Guest
 -- Cancel
 create temporary table cancelling on commit drop as select jsonb_build_object('requestId', gen_random_uuid(), 'settingsVersion', 2) as patch;
 create temporary table live on commit drop as select revision from game.lobbies where id = pg_temp.a();
-select is(pg_temp.act(2, 'cancel', patch) - 'serverNow', '{"ok":true,"deadline":null,"revision":null,"tracking":null,"snapshot":null}',
-  'Cancel with a bare receipt') from cancelling;
+create temporary table closed on commit drop as select pg_temp.act(2, 'cancel', patch) as reply from cancelling;
+select ok((reply ->> 'ok')::boolean and reply #>> '{snapshot,phase}' = 'cancelled' and reply #>> '{snapshot,lobbyId}' = pg_temp.a()::text
+  and reply #>> '{snapshot,selfSeatId}' = pg_temp.seat(pg_temp.a(), 2)::text and reply -> 'deadline' = 'null'
+  and (reply ->> 'revision')::bigint > live.revision and not reply -> 'snapshot' ? 'settings', 'Cancel returns the closed lobby') from closed, live;
 select ok(l.status = 'cancelled' and l.settings is null and l.invite_digest is null and l.revision > live.revision
   and not exists (select from game.members where lobby_id = l.id and participating), 'Purge settings and release every guest')
   from game.lobbies l, live where l.id = pg_temp.a();
 select is_empty('select * from game.revoked_invites where lobby_id = pg_temp.a()', 'Purge revoked digests with the settings');
 select is(pg_temp.act(2, 'cancel', patch) - 'serverNow', '{"ok":true,"deadline":null,"revision":null,"tracking":null,"snapshot":null}',
-  'Retry cancelling') from cancelling;
+  'A retry returns a bare receipt') from cancelling;
 select is(pg_temp.act(2, 'cancel', '{"settingsVersion":2}') ->> 'code', 'PHASE_CHANGED', 'A closed lobby takes no commands');
 select is(pg_temp.code(pg_temp.rpc(8, 'join_lobby_v1', pg_temp.join_input('Iris', 4))), 'INVITE_UNAVAILABLE', 'A cancelled lobby has no invite');
 select isnt(pg_temp.lobby(7, 2, 1), null, 'Its members can play again');

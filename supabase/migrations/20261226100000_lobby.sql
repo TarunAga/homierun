@@ -434,7 +434,7 @@ begin
   raise exception using errcode = 'HR001', message = p_code;
 end $$;
 
--- A success without a snapshot, for departures and previews.
+-- A success without a snapshot, for previews, leaving and a retried cancel.
 create function game.receipt(p_now timestamptz) returns jsonb
 language plpgsql set search_path = '' as $$
 begin
@@ -625,7 +625,7 @@ begin
   perform game.bind_request('manage_lobby_v1', p_command, lobby.id);
   -- Invites are not part of a snapshot. No effect once cancelled.
   perform game.touch_lobby(lobby.id, p_seat_id, p_now, action <> 'rotate_invite');
-  if action in ('leave', 'cancel') then return game.receipt(p_now); end if;
+  if action = 'leave' then return game.receipt(p_now); end if;
   return game.reply(lobby.id, p_seat_id, p_now);
 end $$;
 
