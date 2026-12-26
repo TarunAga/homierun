@@ -43,6 +43,23 @@ W11 creates the real providers once per page in [src/app/game.ts](src/app/game.t
 - `game.box_view(p_lobby_id, p_seat_id, p_now)` builds the field and `game.reply` attaches it. Sonar stores its answer there, so the caller needs the lobby lock like for every reply.
 - An older client refuses settings with a field that it does not know. It can play every game without boxes. Release the database first, then the client.
 
+## Snitching and taunts
+
+**Proposed for review.** Two optional rules from the branch `feat/mind-games`. See the [rules](plan.md#snitching-and-taunts). A game without them sends and receives exactly what it did before.
+
+- `settings.snitch` and `settings.taunt` are `true` or absent, in requests and in snapshots. The server refuses any other value, and either one in a game of one round.
+- `play_move_v1` takes `{ requestId, lobbyId, move }`, where `move` is `snitch`, `accept` or `taunt`. A taunt adds `sound`: `laugh`, `chicken` or `slow`. It returns the usual envelope. `PHASE_CHANGED` means too late or not allowed, with the same answer for every player in round one. `NOT_READY` means that a taunt lacks a good reading, or that nobody is left to snitch on. It uses the common retry keys and rate limit.
+- `moves` is a new field of the reply envelope, from the reveal to the end of such a game. The client schema refuses it earlier. It is not part of the snapshot, because it changes without a new public revision. A spectator gets an empty object. Keys without content are absent.
+
+| Caller | Keys |
+| --- | --- |
+| Hider | `offer` (caught, choose by then), `safe` (cannot be caught until then), `snitchedOn` (a time and no name), `taunt` (`ready`, `shield`, `shieldAt`) |
+| Tagger | `caught` (hiders who are deciding), `blocked` (hiders this tagger cannot catch until then), `clues` (whom, `direction`, `aboutM`; both null when the server had no good reading of both players) |
+
+- `game.use_shield` and `game.box_safe` keep the names that `score_fix` calls. They now cover everything that holds a catch off, including an open offer.
+- `game.advance` first records the offers that ran out, each at its own end time. So `outcomes.decided_at` can be a few seconds before the transaction that writes it.
+- Release the database first, then the client. An older client cannot open a lobby with these rules.
+
 ## Change procedure
 
 1. Open the producer’s packet issue and link affected consumers. Show a synthetic example, compatibility impact and the acceptance test that exercises it.

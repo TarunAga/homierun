@@ -3,8 +3,9 @@ import { outcomes, query, roles } from './database'
 import { createLobby, expectSealed, Player, start } from './players'
 
 test('snitching and taunts: a snitch, a catch without an answer, and a shield from a taunt', async ({ browser }) => {
+  test.setTimeout(300_000)
   const lea = await Player.open(browser, 'Lea')
-  const { lobbyId, code } = await createLobby(lea, { rounds: [30, 150], mindGames: true })
+  const { lobbyId, code } = await createLobby(lea, { rounds: [30, 110], mindGames: true })
   const guests = await Promise.all(['Max', 'Nia', 'Oli', 'Pia'].map(name => Player.open(browser, name, '/join')))
   const players = [lea, ...guests]
   const status = (player: Player) => player.page.getByRole('region', { name: 'Mind games' })

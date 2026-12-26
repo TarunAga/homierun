@@ -10,6 +10,7 @@ These entries summarize the current [build plan](plan.md). **Planned** describes
 | D04 | Planned | A [three-second heartbeat](plan.md#decision-record) carries updates and revisions through one transport. | T12 shows unacceptable latency, capacity or battery cost. |
 | D05 | Planned | [Shrinking circles and optional park outlines](plan.md#large-parks-and-custom-boundaries) support outdoor play areas up to a 3 km radius. Preview every transition before start. | Outdoor trials reveal unreachable zones or insufficient transition time. |
 | D06 | Proposed | Optional [mystery boxes](plan.md#mystery-boxes) give round one a goal and hand out powers at the reveal. The leader picks each spot, because the game cannot see roads or water. Every power works by itself, since phones are in pockets. | Outdoor trials show crowding at boxes, unsafe routes, or a power that decides games. |
+| D07 | Proposed | Optional [snitching and taunts](plan.md#snitching-and-taunts) start at the reveal. A clue names a direction and a rough distance, never coordinates. The victim learns that somebody snitched, not who. | Outdoor trials show that 10 seconds is too short in a pocket, that snitching decides games, or that players feel singled out. |
 
 ## Changing a decision
 
