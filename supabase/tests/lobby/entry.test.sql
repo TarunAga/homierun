@@ -152,19 +152,23 @@ select results_eq($$select pg_temp.rpc(24, 'join_lobby_v1', pg_temp.join_input('
 select ok((pg_temp.rpc(24, 'join_lobby_v1', pg_temp.join_input('Fir', 1), true) ->> 'retryAfterMs')::integer between 1 and 60000,
   'Report when to retry');
 
--- Unexpected failures are generic.
-create function pg_temp.fail() returns trigger language plpgsql as
-  $$ begin raise exception 'secret %', new.nickname using detail = 'more', hint = 'secret'; end $$;
+-- Unexpected failures are generic. WHEN OTHERS alone would miss a timeout.
+create function pg_temp.fail() returns trigger language plpgsql as $$
+begin
+  raise exception using errcode = current_setting('test.errcode'), message = 'secret ' || new.nickname, detail = 'more', hint = 'secret';
+end $$;
 create trigger broken before insert on game.members for each row execute function pg_temp.fail();
-do $$
+create function pg_temp.failure(p_errcode text) returns text language plpgsql as $$
 declare message text; detail text; hint text; state text;
 begin
-  perform pg_temp.rpc(25, 'create_lobby_v1', pg_temp.create_input('Gum', 4));
-exception when others then
+  perform set_config('test.errcode', p_errcode, true);
+  return pg_temp.rpc(25, 'create_lobby_v1', pg_temp.create_input('Gum', 4));
+exception when query_canceled or others then
   get stacked diagnostics message = message_text, detail = pg_exception_detail, hint = pg_exception_hint, state = returned_sqlstate;
-  perform set_config('test.failure', concat_ws('|', state, message, detail, hint), true);
+  return concat_ws('|', state, message, detail, hint);
 end $$;
-select is(current_setting('test.failure'), 'PT503|UNAVAILABLE||', 'Sanitize database exceptions');
+select is(pg_temp.failure(errcode), 'PT503|UNAVAILABLE||', 'Sanitize ' || label) from (values
+  ('P0001', 'database exceptions'), ('57014', 'a statement timeout'), ('42501', 'a missing privilege')) t(errcode, label);
 set constraints all immediate;
 select * from finish();
 rollback;

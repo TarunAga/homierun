@@ -193,6 +193,28 @@ def check_invites():
     expect(codes(replies) == ["FORBIDDEN", "FORBIDDEN"], f"Swapping lobbies gave {codes(replies)}")
 
 
+def check_failures():
+    """A command stuck behind a lock answers UNAVAILABLE. The log names the
+    operation and SQLSTATE without the underlying message."""
+    leader, lobby_id, _ = lobby()
+    sql = command(leader, "manage_lobby_v1", action="cancel", lobbyId=lobby_id, settingsVersion=1)
+    holder = connect()
+    try:
+        holder.stdin.write(f"begin; select 1 from game.lobbies where id = '{lobby_id}' for update;\n")
+        holder.stdin.flush()
+        expect(holder.stdout.readline().strip() == "1", "Lobby row missing")
+        for setting, state in (("statement_timeout", "57014"), ("lock_timeout", "55P03")):
+            limited = sql.replace("set local role", f"set local {setting} = '300ms'; set local role", 1)
+            result = subprocess.run(DB, input="set client_min_messages = log; \\set VERBOSITY verbose\n" + limited,
+                                    text=True, encoding="utf-8", capture_output=True, timeout=30)
+            expect(result.returncode and "ERROR:  PT503: UNAVAILABLE" in result.stderr, f"{setting} was not sanitized")
+            expect(f"manage_lobby_v1 failed with SQLSTATE {state}" in result.stderr, f"{setting} left no cause in the log")
+            expect("canceling statement" not in result.stderr, f"{setting} leaked the underlying message")
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
+
+
 def request(path, key, body, token=None):
     headers = {"apikey": key, "Content-Type": "application/json", "Content-Profile": "api"}
     if token:
@@ -262,7 +284,7 @@ def main():
     block = re.search(r"do \$support\$.*?end \$support\$;", (HERE / "support.psql").read_text(encoding="utf-8"), re.S)
     try:
         query(block.group())
-        for check in (check_last_seat, check_joins, check_settings, check_invites, check_rest):
+        for check in (check_last_seat, check_joins, check_settings, check_invites, check_failures, check_rest):
             check()
             print("PASS:", check.__name__.removeprefix("check_").replace("_", " "))
         if missing:

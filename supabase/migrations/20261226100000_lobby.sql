@@ -743,14 +743,14 @@ begin
         then return game.failure('INVITE_UNAVAILABLE'); end if;
       raise;
   end;
-exception
-  when insufficient_privilege then
-    -- require_guest refuses deleted accounts this way.
-    if sqlerrm = 'FORBIDDEN' then return game.failure('FORBIDDEN'); end if;
-    raise exception using errcode = 'PT503', message = 'UNAVAILABLE';
-  when others then
-    -- PostgREST answers 503, which the transport retries. Reveal nothing else.
-    raise exception using errcode = 'PT503', message = 'UNAVAILABLE';
+exception when query_canceled or others then
+  -- OTHERS does not include a statement timeout. require_guest refuses deleted
+  -- accounts with its own message.
+  if sqlstate = '42501' and sqlerrm = 'FORBIDDEN' then return game.failure('FORBIDDEN'); end if;
+  -- PostgREST answers 503, which the transport retries. Keep the cause in the
+  -- log, but not the message, which can quote names or coordinates.
+  raise log '% failed with SQLSTATE %', p_operation, sqlstate;
+  raise exception using errcode = 'PT503', message = 'UNAVAILABLE';
 end $$;
 
 -- ---------------------------------------------------------------------------
