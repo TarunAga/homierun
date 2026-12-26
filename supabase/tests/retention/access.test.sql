@@ -14,7 +14,7 @@ select is_empty($$ select c.oid::regclass from pg_class c where c.relnamespace i
   and c.relkind in ('r','v','m') and has_table_privilege('homierun_jobs', c.oid, 'select,insert,update,delete,truncate') $$, 'It reads and writes no table directly');
 select is((select string_agg(proname, ' ' order by proname) from pg_proc where pronamespace in ('game'::regnamespace, 'api'::regnamespace)
   and has_function_privilege('homierun_jobs', oid, 'execute')),
-  'delete_idle_guests each_lobby job_step purge_rows record_run report_health run_guests run_purge run_sweep', 'It runs only its own entry points');
+  'delete_idle_guests each_lobby job_step purge_rows record_run report_health run_guests run_minute run_purge run_sweep', 'It runs only its own entry points');
 select throws_ok(format('select retention_test.as_jobs(%L)', q), '42501', null, 'Jobs cannot run: ' || q) from unnest(array[
   'select id::text from game.lobbies', 'select id::text from auth.users', 'delete from auth.users',
   'select game.advance(gen_random_uuid(), now())', 'select game.cancel(gen_random_uuid(), now(), ''x'')',
@@ -24,8 +24,8 @@ select throws_ok(format('select retention_test.as_jobs(%L)', q), '42501', null, 
 -- Everything this packet adds stays away from guests and the service key.
 create temporary table added on commit drop as select oid, proname, proowner::regrole::text as owner, prosecdef, prokind, proconfig from pg_proc
   where pronamespace = 'game'::regnamespace and proname = any (array['live_matches', 'check_admission', 'job_step', 'purge_rows', 'record_run',
-    'health', 'report_health', 'set_admission', 'cancel_match', 'guest_is_idle', 'delete_idle_guests', 'each_lobby', 'run_sweep', 'run_purge', 'run_guests']);
-select is(count(*), 15::bigint, 'Checked every new function') from added;
+    'health', 'report_health', 'set_admission', 'cancel_match', 'guest_is_idle', 'delete_idle_guests', 'each_lobby', 'run_sweep', 'run_purge', 'run_minute', 'run_guests']);
+select is(count(*), 16::bigint, 'Checked every new function') from added;
 select is_empty($$ select proname, who from added, unnest(array['anon', 'authenticated', 'service_role']) who
   where has_function_privilege(who, oid, 'execute') $$, 'No API role can run any of them');
 select is_empty($$ select t, who from unnest(array['game.admission', 'game.job_runs']) t, unnest(array['anon', 'authenticated', 'service_role']) who
@@ -48,8 +48,7 @@ select ok(not has_schema_privilege('homierun_engine', schema, 'create'), 'The en
 select results_eq($$ select jobname, schedule, command, username::text, active from cron.job where jobname like 'homierun-%' order by 1 $$,
   $$ values ('homierun-guests', '17 * * * *', 'call game.run_guests()', 'homierun_jobs', true),
     ('homierun-health', '* * * * *', 'select game.report_health()', 'homierun_jobs', true),
-    ('homierun-purge', '* * * * *', 'call game.run_purge()', 'homierun_jobs', true),
-    ('homierun-sweep', '* * * * *', 'call game.run_sweep()', 'homierun_jobs', true) $$, 'Four jobs are scheduled under the job role');
+    ('homierun-minute', '* * * * *', 'call game.run_minute()', 'homierun_jobs', true) $$, 'Three jobs are scheduled under the job role');
 
 -- Health. Set each fault just inside and just past its limit.
 update game.job_runs set last_success_at = clock_timestamp(), duration_ms = 5, processed = 0, failed = 0;
@@ -81,7 +80,7 @@ select is(pg_temp.probe(change), alerts, change) from (values
   ('update game.job_runs set last_success_at = null, installed_at = now()', 'none'),
   ('update game.job_runs set last_success_at = null, installed_at = now() - interval ''3 hours''', 'GUESTS_LATE PURGE_LATE SWEEP_LATE'),
   ('update game.job_runs set failed = 1 where job = ''sweep''', 'SWEEP_FAILURES'),
-  ('update game.job_runs set duration_ms = 30001 where job = ''purge''', 'PURGE_SLOW'),
+  ('update game.job_runs set duration_ms = 15001 where job = ''purge''', 'PURGE_SLOW'),
   ('update game.matches set deadline = now() - interval ''110 seconds'' where phase = ''active''', 'none'),
   ('update game.matches set deadline = now() - interval ''121 seconds'' where phase = ''active''', 'MATCHES_OVERDUE'),
   ('update game.lobbies set expires_at = now() - interval ''110 seconds''', 'none'),

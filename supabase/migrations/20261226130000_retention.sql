@@ -180,11 +180,14 @@ begin
 end $$;
 
 create function game.record_run(p_job text, p_started timestamptz, p_processed integer, p_failed integer)
-returns void language sql security definer set search_path = ''
-begin atomic
+returns void language plpgsql security definer set search_path = '' as $$
+begin
   update game.job_runs set last_success_at = clock_timestamp(), processed = p_processed, failed = p_failed,
     duration_ms = extract(epoch from clock_timestamp() - p_started) * 1000 where job = p_job;
-end;
+exception when others then
+  -- Health reports the job as late if this keeps happening.
+  raise log 'Recording % failed with SQLSTATE %', p_job, sqlstate;
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Health. Totals, ages and sizes only.
@@ -208,7 +211,7 @@ begin
     coalesce(array_agg(upper(job) || '_LATE' order by job) filter (where coalesce(last_success_at, installed_at)
       < ts - case job when 'guests' then interval '130 minutes' else interval '150 seconds' end), '{}')
     || coalesce(array_agg(upper(job) || '_FAILURES' order by job) filter (where failed > 0), '{}')
-    || coalesce(array_agg(upper(job) || '_SLOW' order by job) filter (where duration_ms > 30000), '{}')
+    || coalesce(array_agg(upper(job) || '_SLOW' order by job) filter (where duration_ms > 15000), '{}')
   into jobs, alerts from game.job_runs;
 
   overdue := jsonb_build_object(
@@ -341,17 +344,25 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 -- Jobs. These run with the caller's rights and commit after every lobby or
--- batch. A run stops after 40 seconds and the next one carries on.
+-- batch. Each part has its own time limit and the next run carries on. A part
+-- that breaks is counted and the rest still runs. The commits have to stay
+-- outside the blocks that catch errors.
 -- ---------------------------------------------------------------------------
-create procedure game.each_lobby(p_step text, p_started timestamptz, inout p_done integer, inout p_failed integer)
+create procedure game.each_lobby(p_step text, p_until timestamptz, inout p_done integer, inout p_failed integer)
 language plpgsql as $$
 declare
   visited uuid[] := array[]::uuid[];
   step record;
 begin
-  while cardinality(visited) < 500 and clock_timestamp() < p_started + interval '40 seconds' loop
-    select * into step from game.job_step(p_step, visited);
-    exit when not found;
+  while cardinality(visited) < 500 and clock_timestamp() < p_until loop
+    begin
+      select * into step from game.job_step(p_step, visited);
+    exception when others then
+      p_failed := p_failed + 1;
+      raise log 'Scheduled % stopped with SQLSTATE %', p_step, sqlstate;
+      exit;
+    end;
+    exit when step.lobby_id is null;
     commit;
     visited := visited || step.lobby_id;
     p_done := p_done + 1;
@@ -362,31 +373,40 @@ end $$;
 create procedure game.run_sweep() language plpgsql as $$
 declare
   started constant timestamptz := clock_timestamp();
+  until constant timestamptz := started + interval '20 seconds';
   done integer := 0;
   failed integer := 0;
 begin
-  call game.each_lobby('advance', started, done, failed);
-  call game.each_lobby('expire', started, done, failed);
+  call game.each_lobby('advance', until, done, failed);
+  call game.each_lobby('expire', until, done, failed);
   perform game.record_run('sweep', started, done, failed);
+  commit;
 end $$;
 
 create procedure game.run_purge() language plpgsql as $$
 declare
   started constant timestamptz := clock_timestamp();
+  until constant timestamptz := started + interval '25 seconds';
   done integer := 0;
   failed integer := 0;
   batch record;
 begin
-  call game.each_lobby('positions', started, done, failed);
+  call game.each_lobby('positions', until, done, failed);
   -- Before the lobbies, since deleting one detaches every receipt it still
   -- has. A large backlog leaves the last part of the run for them.
   loop
-    select * into batch from game.purge_rows(5000);
+    begin
+      select * into batch from game.purge_rows(5000);
+    exception when others then
+      failed := failed + 1;
+      raise log 'Purging expired rows stopped with SQLSTATE %', sqlstate;
+      exit;
+    end;
     commit;
     done := done + batch.removed;
-    exit when not batch.more or clock_timestamp() > started + interval '30 seconds';
+    exit when not batch.more or clock_timestamp() > started + interval '15 seconds';
   end loop;
-  call game.each_lobby('delete', started, done, failed);
+  call game.each_lobby('delete', until, done, failed);
   -- pg_cron keeps its run history forever. Its policy limits this to our jobs.
   begin
     delete from cron.job_run_details where start_time < clock_timestamp() - interval '3 days';
@@ -395,6 +415,15 @@ begin
     raise log 'Purging the run history failed with SQLSTATE %', sqlstate;
   end;
   perform game.record_run('purge', started, done, failed);
+  commit;
+end $$;
+
+-- One job, because pg_cron can skip a job that is due in the same second as
+-- another. Ending matches on time comes first. Each half records its own run.
+create procedure game.run_minute() language plpgsql as $$
+begin
+  call game.run_sweep();
+  call game.run_purge();
 end $$;
 
 create procedure game.run_guests() language plpgsql as $$
@@ -418,7 +447,7 @@ end $$;
 revoke all on function game.set_admission(boolean,integer), game.cancel_match(uuid), game.guest_is_idle(uuid,timestamptz),
   game.delete_idle_guests(integer) from public, anon, authenticated, service_role;
 revoke all on procedure game.each_lobby(text,timestamptz,integer,integer), game.run_sweep(), game.run_purge(),
-  game.run_guests() from public, anon, authenticated, service_role;
+  game.run_minute(), game.run_guests() from public, anon, authenticated, service_role;
 revoke all on function api.start_match_v1(jsonb) from public, anon, authenticated;
 grant execute on function api.start_match_v1(jsonb) to authenticated;
 
@@ -426,13 +455,12 @@ grant usage on schema game, cron to homierun_jobs;
 grant execute on function game.job_step(text,uuid[]), game.purge_rows(integer), game.delete_idle_guests(integer),
   game.record_run(text,timestamptz,integer,integer), game.report_health() to homierun_jobs;
 grant execute on procedure game.each_lobby(text,timestamptz,integer,integer), game.run_sweep(), game.run_purge(),
-  game.run_guests() to homierun_jobs;
+  game.run_minute(), game.run_guests() to homierun_jobs;
 
 -- pg_cron runs a job as the role that scheduled it. Scheduling the same name
 -- again replaces the job. It never runs two copies of one job at once.
 set role homierun_jobs;
-select cron.schedule('homierun-sweep', '* * * * *', 'call game.run_sweep()');
-select cron.schedule('homierun-purge', '* * * * *', 'call game.run_purge()');
+select cron.schedule('homierun-minute', '* * * * *', 'call game.run_minute()');
 select cron.schedule('homierun-guests', '17 * * * *', 'call game.run_guests()');
 select cron.schedule('homierun-health', '* * * * *', 'select game.report_health()');
 set role postgres;

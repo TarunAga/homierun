@@ -169,7 +169,7 @@ def check_cron(key):
         for _ in range(100):
             done = one(f"""count(distinct command) from cron.job_run_details where start_time > '{since}'
               and username = 'homierun_jobs' and status = 'succeeded'""")
-            if done == "4":
+            if done == "3":
                 break
             time.sleep(1)
         else:
@@ -288,6 +288,65 @@ def check_sweeps(key, guests):
         drop(lobby)
 
 
+def check_minute():
+    """Break each half of the minute job in turn. The other half still works."""
+    guest = synthetic(1)[0][0]
+
+    def due():
+        lobbies = [waiting(synthetic(3)) for _ in range(2)] + [playing(synthetic(3), -5)]
+        query(f"""begin; set local role homierun_engine; select game.cancel('{lobbies[1]}', now(), 'PROBE'); commit;
+          update game.lobbies set expires_at = now() - interval '1 second' where id in ('{lobbies[0]}', '{lobbies[1]}');
+          insert into game.guest_activity(guest_id) values ('{guest}') on conflict do nothing;
+          insert into game.rate_buckets(guest_id, operation, hits, resets_at) values ('{guest}', 'sync_v1', 1, now() - interval '1 second');
+          update game.job_runs set last_success_at = now() - interval '10 minutes', failed = 0 where job in ('sweep', 'purge');""")
+        return lobbies
+
+    def result():
+        return [state(l) for l in lobbies] + [one(f"count(*) from game.rate_buckets where guest_id = '{guest}'"),
+                                               one("string_agg(job || ' ' || failed, ', ' order by job) from game.job_runs where job <> 'guests'")]
+
+    def alerts():
+        return set(json.loads(one("game.health()"))["alerts"]) & {f"{j}_{a}" for j in ("SWEEP", "PURGE") for a in ("LATE", "FAILURES")}
+
+    # Both parts of the sweep break. The purge still does all its work.
+    lobbies = due()
+    query("alter table game.matches rename column deadline to w10_probe;")
+    try:
+        job("minute")
+    finally:
+        query("alter table game.matches rename column w10_probe to deadline;")
+    expect(result() == ["waiting 10", "", "playing 11 dispersal", "0", "purge 0, sweep 2"], f"A broken sweep left {result()}")
+    expect(alerts() == {"SWEEP_FAILURES"}, "Health blamed the wrong half")
+    drop(*lobbies)
+
+    # Removing expired rows breaks. Everything else still happens.
+    lobbies = due()
+    query("revoke execute on function game.purge_rows(integer) from homierun_jobs;")
+    try:
+        job("minute")
+    finally:
+        query("grant execute on function game.purge_rows(integer) to homierun_jobs;")
+    expect(result() == ["cancelled 11", "", "playing 12 active", "1", "purge 1, sweep 0"], f"A broken purge left {result()}")
+    expect(alerts() == {"PURGE_FAILURES"}, "Health blamed the wrong half")
+    drop(*lobbies)
+
+    # The purge hangs until the job is stopped. The sweep's work and record stay.
+    query(f"delete from game.rate_buckets where guest_id = '{guest}';")
+    lobbies = due()
+    query("""create function public.w10_probe() returns trigger language plpgsql as $$ begin perform pg_sleep(10); return old; end $$;
+      create trigger w10_probe before delete on game.rate_buckets for each row execute function public.w10_probe();""")
+    try:
+        stopped = subprocess.run(JOBS, input="set statement_timeout = '3s'; call game.run_minute();", text=True,
+                                 capture_output=True, timeout=30)
+    finally:
+        query("drop trigger w10_probe on game.rate_buckets; drop function public.w10_probe();")
+    expect(stopped.returncode and "statement timeout" in stopped.stderr, "The purge did not hang")
+    expect(state(lobbies[2]) == "playing 12 active" and alerts() == {"PURGE_LATE"}, "A stopped purge hid the sweep")
+    job("minute")
+    expect(result() == ["cancelled 11", "", "playing 12 active", "0", "purge 0, sweep 0"] and not alerts(), "The next run did not recover")
+    drop(*lobbies)
+
+
 def check_backlog():
     """One guest's worth of a long outage, cleared by a single run."""
     guest = synthetic(1)[0][0]
@@ -300,7 +359,7 @@ def check_backlog():
     expect(report["purgeBacklog"] == 100000 and "PURGE_BACKLOG" in report["alerts"], "Health missed the backlog")
     job("purge")
     expect(one(f"count(*) from game.request_keys where guest_id = '{guest}'") == "3", "The backlog was not cleared exactly")
-    expect(one("processed >= 200000 and failed = 0 and duration_ms < 30000 from game.job_runs where job = 'purge'") == "t",
+    expect(one("processed >= 200000 and failed = 0 and duration_ms < 15000 from game.job_runs where job = 'purge'") == "t",
            "The purge fell behind")
     expect("PURGE_BACKLOG" not in json.loads(one("game.health()"))["alerts"], "The alert did not clear")
     drop(lobby)
@@ -466,6 +525,8 @@ def main():
         guests = [signup(key) for _ in range(6)]
         check_sweeps(key, guests)
         print("PASS: two sweeps, a sweep against a heartbeat, a match cancel and a lobby cancel, in both orders")
+        check_minute()
+        print("PASS: a broken or stopped half of the minute job leaves the other half working and correctly reported")
         check_backlog()
         print("PASS: one run clears 200,000 expired receipts and health reports them")
         check_admission(key, guests)
