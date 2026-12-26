@@ -543,3 +543,54 @@ test('lays out on a desktop width', async ({ page }, info) => {
   await enter(page)
   await page.screenshot({ path: info.outputPath('desktop-pocket.png') })
 })
+
+const boxed = (settings: object) => JSON.stringify({ settings: { ...settings, mysteryBoxes: [{ lat: 0.0014, lng: 0 }] } })
+
+test('a mystery box: find it, hold it, and the shield it held', async ({ page }, info) => {
+  await open(page, { patch: boxed(snapshots.sealed.settings), boxes: '{"own":{"state":"none"}}' })
+  const card = page.getByRole('region', { name: 'Mystery box' })
+  await expect(card).toContainText('The nearest is 56 m away')
+  await expect(page.getByText('Yellow dot: mystery box')).toBeVisible()
+  await page.getByRole('button', { name: /^Vibration/ }).click()
+  await shot(page, info, 'box-sealed')
+  await page.evaluate(() => { window.harness.boxes({ own: { state: 'held' } }) })
+  await expect(card).toContainText('You have a mystery box')
+  await expect(page.getByText('You collected a mystery box. It opens at the reveal.')).toBeAttached()
+  await expect(page.getByText('Yellow dot: mystery box')).toBeHidden()
+  expect(await cues(page)).toContain('vibrate:100,100,100')
+  await expect(page.locator('#root')).not.toContainText(/shield|sonar|danger sense|hider/i)
+
+  await page.evaluate(settings => {
+    window.harness.boxes({ own: { state: 'open', power: 'shield', usedOn: null, safeUntil: null } })
+    window.harness.set('active', JSON.parse(settings) as object)
+  }, boxed(snapshots.active.settings))
+  await expect(card).toContainText('It blocks the first catch by itself')
+  await enter(page)
+  await page.evaluate(({ usedOn, deadline }) => {
+    // The harness clock starts 200 seconds before the deadline.
+    const safeUntil = new Date(Date.parse(deadline) - 170_000).toISOString()
+    window.harness.boxes({ own: { state: 'open', power: 'shield', usedOn, safeUntil } })
+  }, { usedOn: snapshots.active.leaderSeatId, deadline: snapshots.active.deadline })
+  const pocketCard = pocket(page).getByRole('region', { name: 'Mystery box' })
+  await expect(pocketCard).toContainText(/Get away from Aster\. You cannot be caught for \d+ seconds/)
+  expect(await cues(page)).toContain('vibrate:500,100,200')
+  await shot(page, info, 'box-shield-pocket')
+})
+
+test('danger sense and sonar speak up in Pocket Mode', async ({ page }, info) => {
+  await open(page, { phase: 'active', patch: boxed(snapshots.active.settings),
+    boxes: '{"own":{"state":"open","power":"danger","near":false}}' })
+  await page.getByRole('button', { name: /^Vibration/ }).click()
+  await enter(page)
+  const card = pocket(page).getByRole('region', { name: 'Mystery box' })
+  await expect(card).toContainText('Quiet right now')
+  await page.evaluate(() => { window.harness.boxes({ own: { state: 'open', power: 'danger', near: true } }) })
+  await expect(card).toContainText('A tagger is near')
+  expect(await cues(page)).toContain('vibrate:300,100,300,100,300')
+  await shot(page, info, 'box-danger-pocket')
+  await page.evaluate(() => { window.harness.boxes({ own: { state: 'open', power: 'sonar', pulse: 40, withinM: 50 } }) })
+  await expect(card).toContainText('The nearest hider is within 50 m')
+  await page.evaluate(() => { window.harness.boxes({ own: { state: 'open', power: 'sonar', pulse: 41, withinM: null } }) })
+  await expect(card).toContainText('No hider found within 200 m')
+  expect(await cues(page)).toContain('vibrate:150,100,150')
+})

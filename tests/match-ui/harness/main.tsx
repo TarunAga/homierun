@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../src/app/style.css'
-import { responseSchema, type RpcResponse, type Snapshot, type Transport } from '../../../src/contracts'
+import { responseSchema, type Boxes, type RpcResponse, type Snapshot, type Transport } from '../../../src/contracts'
 import { createBrowserLocationProvider } from '../../../src/location/browser'
 import { createBrowserWakeLock } from '../../../src/location/wakeLock'
 import { mountMap } from '../../../src/map/browser'
@@ -35,6 +35,7 @@ set((params.get('phase') ?? 'sealed') as Name, JSON.parse(params.get('patch') ??
 
 const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, watchesCleared: 0, lockRequests: 0, locks: 0 }
 const cues: string[] = []
+let boxes = JSON.parse(params.get('boxes') ?? 'null') as Boxes | null
 let online = true
 let errorCode: 'NOT_MEMBER' | null = null
 let resultsOnline = true
@@ -59,7 +60,8 @@ const transport: Transport = {
       return responseSchema.parse(commandReply(current, new Date(nowMs()).toISOString(), 'off'))
     }
     if (name === 'sync_v1') counts.syncs++
-    return leak(await fixtures.call(name, request, signal))
+    const reply = leak(await fixtures.call(name, request, signal))
+    return boxes && reply.ok ? responseSchema.parse({ ...reply, boxes, tracking: 'good' }) : reply
   },
 }
 
@@ -147,6 +149,7 @@ let unmount = () => {}
 const harness = {
   unmount() { unmount() },
   counts, cues, set, gps, emit,
+  boxes(next: Boxes) { boxes = next },
   advance(ms: number) { advanced += ms },
   offline(value: boolean) { online = !value },
   error(code: typeof errorCode) { errorCode = code },

@@ -23,7 +23,7 @@ export function MysteryBoxes({ center, radiusM, outline, value, error, onChange,
       <p className="lobby-note">Place boxes only where people can walk safely, away from roads, water and private ground.</p>
       <PointSketch center={center} radiusM={radiusM} value={value} error={error} onChange={onChange}
         position={position} help="Tap up to 10 spots." noun="box" clearLabel="Remove all boxes"
-        sketchLabel={count => `Sketch with ${count} mystery boxes`} textLabel="Boxes">
+        sketchLabel={count => `Sketch with ${count} mystery ${count === 1 ? 'box' : 'boxes'}`} textLabel="Boxes">
         {() => park.length > 2 && <polygon className="lobby-shape-current"
           points={park.map(([x, y]) => `${x},${-y}`).join(' ')} />}
       </PointSketch>

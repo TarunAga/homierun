@@ -32,6 +32,16 @@ W11 creates the real providers once per page in [src/app/game.ts](src/app/game.t
 - `TransportError` code `SESSION` means that this browser has no guest session. A renewal that fails for lack of signal is `NETWORK`, and the next request tries again. The transport renews a token once half its life is gone.
 - [production-markers.json](ops/production-markers.json) lists text that must never reach a production build. Add an entry with every new diagnostic screen or fixture. The release build also checks its source files with [bundle-modules.mjs](ops/bundle-modules.mjs). It refuses test files and any source of positions other than [the browser provider](src/location/browser.ts).
 
+## Mystery boxes
+
+**Proposed for review.** An optional rule from the branch `feat/power-ups`. See the [rules](plan.md#mystery-boxes). A game without boxes sends and receives exactly what it did before.
+
+- `settings.mysteryBoxes` is a list of 1–10 `{ lat, lng }`. The key is absent without boxes, in requests and in snapshots. The server refuses a box that is not 20 m inside the first zone.
+- `boxes` is a new field of the reply envelope while such a game is being played. It is not part of the snapshot, because it changes without a new public revision. `boxes.own` describes the caller's own box. Before the reveal it is only `none` or `held`, and the client schema refuses anything more.
+- `boxes.blockedBy` names the hider whose shield just stopped the caller's catch, for as long as that hider is safe.
+- `game.box_view(p_lobby_id, p_seat_id, p_now)` builds the field and `game.reply` attaches it. Sonar stores its answer there, so the caller needs the lobby lock like for every reply.
+- An older client refuses settings with a field that it does not know. It can play every game without boxes. Release the database first, then the client.
+
 ## Change procedure
 
 1. Open the producer’s packet issue and link affected consumers. Show a synthetic example, compatibility impact and the acceptance test that exercises it.

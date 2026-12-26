@@ -47,6 +47,24 @@ describe('settings draft', () => {
     expect(setRounds(draft, [...draft.roundSeconds, '60']).breakSeconds).toHaveLength(5)
   })
 
+  it('places boxes well inside the first zone and round-trips them', () => {
+    const { settings } = validateDraft({ ...draft, boxes: '0.001, 0\n0, -0.0005' })
+    expect(settings?.mysteryBoxes).toEqual([{ lat: 0.001, lng: 0 }, { lat: 0, lng: -0.0005 }])
+    expect(validateDraft(draftFrom(settings!)).settings).toEqual(settings)
+    expect('mysteryBoxes' in validateDraft(draft).settings!).toBe(false)
+  })
+
+  it.each([
+    [{ boxes: 'here' }, 'latitude, longitude'],
+    [{ boxes: Array<string>(11).fill('0, 0').join('\n') }, 'at most 10'],
+    [{ boxes: '0, 0\n0.0017, 0' }, 'Box 2 must be at least 20 m inside'],
+    [{ boxes: '0.0009, 0', outline: '0.001, -0.001\n0.001, 0.001\n-0.001, 0.001\n-0.001, -0.001' }, 'Box 1 must be'],
+    [{ boxes: '0, 0', roundSeconds: ['300'], breakSeconds: [] }, 'at least two rounds'],
+  ])('refuses boxes players could not use: %o', (change, text) => {
+    expect(errors(change).mysteryBoxes).toContain(text)
+    expect(validateDraft({ ...draft, ...change }).settings).toBeNull()
+  })
+
   it('closes a valid park outline', () => {
     const ring = validateDraft({ ...draft, outline: square }).settings?.parkOutline?.coordinates[0]
     expect(ring).toHaveLength(5)

@@ -9,6 +9,7 @@ These entries summarize the current [build plan](plan.md). **Planned** describes
 | D03 | Planned | [Server-side scoring](plan.md#server-adjudication) keeps the clock, eligibility, zone checks and outcomes consistent across phones. Roles and eliminations stay sealed through round one. | A rule change affects fairness, secrecy or replay behavior. |
 | D04 | Planned | A [three-second heartbeat](plan.md#decision-record) carries updates and revisions through one transport. | T12 shows unacceptable latency, capacity or battery cost. |
 | D05 | Planned | [Shrinking circles and optional park outlines](plan.md#large-parks-and-custom-boundaries) support outdoor play areas up to a 3 km radius. Preview every transition before start. | Outdoor trials reveal unreachable zones or insufficient transition time. |
+| D06 | Proposed | Optional [mystery boxes](plan.md#mystery-boxes) give round one a goal and hand out powers at the reveal. The leader picks each spot, because the game cannot see roads or water. Every power works by itself, since phones are in pockets. | Outdoor trials show crowding at boxes, unsafe routes, or a power that decides games. |
 
 ## Changing a decision
 
