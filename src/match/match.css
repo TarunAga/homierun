@@ -76,6 +76,10 @@
   position: absolute; inset: 0; background: #2f5c3f; transform-origin: left; pointer-events: none;
 }
 .pocket__hold-label, .pocket__hold small { position: relative; display: block; pointer-events: none }
+/* Leave a column free so the pinned Stop sharing button never covers a warning. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .pocket .pocket__body { max-width: min(480px, calc(100% - 10rem)); margin-inline: 0 auto }
+}
 @media (prefers-reduced-motion: reduce) {
   .match *, .pocket * { transition: none !important; animation: none !important; scroll-behavior: auto !important }
 }

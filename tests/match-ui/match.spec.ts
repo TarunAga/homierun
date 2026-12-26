@@ -132,6 +132,8 @@ test('keeps Stop sharing in reach in Pocket Mode on a short landscape screen', a
   await expect(holdButton(page)).toBeInViewport({ ratio: 1 })
   await expect(stop).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath('landscape-end.png') })
+  const body = (await pocket(page).locator('.pocket__body').boundingBox())!
+  expect(body.x + body.width).toBeLessThanOrEqual((await stop.boundingBox())!.x)
   await stop.tap()
   await expect(pocket(page)).toHaveCount(0)
   await expect(page.getByText('Location sharing is off.')).toBeVisible()
