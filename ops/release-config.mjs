@@ -115,6 +115,7 @@ async function buildTarget(config) {
     throw new Error('Build the frontend in a step without deployment credentials.')
   }
   await build({ envDir: false, mode: 'production' })
+  const markers = JSON.parse(await readFile('ops/production-markers.json', 'utf8')).map(marker => marker.text)
   const files = await readdir('dist', { recursive: true, withFileTypes: true })
   for (const file of files.filter(file => file.isFile() && /\.(js|css|html|json)$/.test(file.name))) {
     const contents = await readFile(join(file.parentPath, file.name), 'utf8')
@@ -125,9 +126,9 @@ async function buildTarget(config) {
       throw new Error('Build contains a server credential pattern.')
     }
     if (config.target === 'production' &&
-        (/\/diagnostics\/location|Location field diagnostics/.test(contents) ||
+        (markers.some(marker => contents.includes(marker)) ||
          /LocationDiagnostics/i.test(file.name))) {
-      throw new Error('Production bundle contains staging location diagnostics.')
+      throw new Error('Production bundle contains staging diagnostics or test material.')
     }
   }
   const headers = await readFile('ops/headers.template', 'utf8')
