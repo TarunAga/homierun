@@ -319,7 +319,8 @@ test('reveals roles together and turns an eliminated player into a spectator', a
   const eligible = { eligible: false, roster: snapshots.active.roster.map(member =>
     member.name === 'Birch' ? { ...member, outcome: 'disqualified' } : member) }
   await page.evaluate(patch => window.harness.set('active', patch), eligible)
-  await expect(page.getByText(/You are out: left the zone/)).toBeVisible()
+  await expect(page.locator('main').getByText(/You are out: left the zone/)).toBeVisible()
+  await expect(page.locator('[aria-live="polite"][aria-atomic="true"]')).toHaveText(/^You are out: left the zone/)
   await expect(pocket(page)).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Stop sharing' })).toHaveCount(0)
   await expect(enterButton(page)).toHaveCount(0)

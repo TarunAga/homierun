@@ -71,13 +71,23 @@ export function timerLabel(snapshot: LiveSnapshot) {
   return `Round ${roundNumber(snapshot) ?? ''} starts in`
 }
 
+/** Shown and announced only after the reveal, because a sealed snapshot is always eligible here. */
+export function eliminationText(snapshot: LiveSnapshot) {
+  if (isEligible(snapshot)) return ''
+  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
+  const outcome = self ? outcomeOf(self) : null
+  return `You are out${outcome ? `: ${outcomeText[outcome].toLowerCase()}` : ''}. `
+    + 'Location sharing has stopped. You can keep watching.'
+}
+
 export function announcement(snapshot: Snapshot) {
   if (snapshot.phase === 'dispersal') return 'Spread out. Round one starts soon.'
   if (snapshot.phase === 'active') return `${phaseTitle(snapshot)} started.`
   if (snapshot.phase === 'intermission') {
-    return snapshot.settings && roundNumber(snapshot) === 2
-      ? 'Round one is over. Taggers are revealed. Move inside the new boundary.'
-      : 'Break. Move inside the new boundary.'
+    const reveal = roundNumber(snapshot) === 2 ? 'Round one is over. Taggers are revealed.' : ''
+    // Spectators may go anywhere.
+    if (!isEligible(snapshot)) return reveal || 'Break between rounds.'
+    return `${reveal || 'Break.'} Move inside the new boundary.`
   }
   if (snapshot.phase === 'finished') return `Match finished. ${resultText(snapshot.result).title}.`
   if (snapshot.phase === 'cancelled') return 'Match cancelled. Location sharing stopped.'
@@ -147,6 +157,11 @@ export function resultText(result: Finished['result']) {
 export const outcomeText = {
   caught: 'Caught', disqualified: 'Left the zone', survived: 'Survived', unverified: 'Unverified (GPS gap)',
 } as const
+
+/** Call only where the server publishes outcomes. */
+export function outcomeOf(member: object) {
+  return 'outcome' in member ? member.outcome as keyof typeof outcomeText | null : null
+}
 
 export function awayText(seconds: number) {
   const time = seconds < 120 ? `${seconds} seconds` : `${Math.round(seconds / 60)} minutes`

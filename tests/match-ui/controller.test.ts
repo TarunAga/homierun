@@ -495,6 +495,53 @@ describe('deadlines, hidden tabs and resume', () => {
   })
 })
 
+describe('elimination after the reveal', () => {
+  const out = (snapshot: typeof snapshots.active | typeof snapshots.intermission) => ({
+    ...snapshot, eligible: false, revision: snapshot.revision + 1,
+    roster: snapshot.roster.map(member => member.seatId === snapshot.selfSeatId
+      ? { ...member, outcome: 'disqualified' as const } : member),
+  }) as Snapshot
+
+  async function alerted(snapshot: Snapshot) {
+    const app = await live(undefined, snapshot)
+    await app.controller.setSound(true)
+    app.controller.setVibration(true)
+    app.controller.enterPocket()
+    app.output.beep.mockClear()
+    app.output.vibrate.mockClear()
+    return app
+  }
+
+  it('announces it and gives one final cue in the middle of a round', async () => {
+    const app = await alerted(snapshots.active)
+    await app.receive(out(snapshots.active))
+    expect(app.controller.getState()).toMatchObject({ pocket: false, sound: 'off', vibration: false })
+    expect(app.controller.getState().announcement).toMatch(/^You are out: left the zone\. Location sharing has stopped/)
+    expect(app.output.beep).toHaveBeenCalledTimes(1)
+    expect(app.output.vibrate.mock.calls).toEqual([[[600, 200, 600]]])
+    await app.receive({ ...out(snapshots.active), revision: 30 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(app.output.vibrate).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so at the reveal instead of sending the player inside the new boundary', async () => {
+    const app = await alerted(snapshots.sealed)
+    await app.receive(out(snapshots.intermission))
+    const { announcement } = app.controller.getState()
+    expect(announcement).toMatch(/You are out: left the zone.*Taggers are revealed/)
+    expect(announcement).not.toMatch(/Move inside/)
+    expect(app.output.vibrate.mock.calls).toEqual([[[600, 200, 600]]])
+  })
+
+  it('keeps later phase announcements for a spectator free of instructions and cues', async () => {
+    const app = await live(undefined, out(snapshots.active))
+    await app.receive({ ...out(snapshots.intermission), revision: 40, deadline: '2026-12-15T10:10:26.000Z',
+      currentZone: { radiusM: 144.5, boundary: null }, nextZone: { radiusM: 122.825, boundary: null } } as Snapshot)
+    expect(app.controller.getState().announcement).toBe('Break between rounds.')
+    expect(app.output.vibrate).not.toHaveBeenCalled()
+  })
+})
+
 describe('unavailable games', () => {
   it('stops sharing when membership is gone and shows readable finished results', async () => {
     const app = await live()

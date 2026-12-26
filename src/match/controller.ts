@@ -3,7 +3,9 @@ import { TransportError, type WatchOptions } from '../transport'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
 import { createCues, type CueKind, type CueOutput } from './cues'
-import { announcement, edgeInfo, isEligible, isLive, isSealed, missedPlayMs, phaseKey, secondsLeft } from './view'
+import {
+  announcement, edgeInfo, eliminationText, isEligible, isLive, isSealed, missedPlayMs, phaseKey, secondsLeft,
+} from './view'
 
 export type MatchPorts = Omit<GamePorts, 'wakeLock'> & { wakeLock: WakeLock | null }
 export type WatchLobby = (options: WatchOptions) => {
@@ -254,8 +256,14 @@ export function createMatchController({
     const key = phaseKey(snapshot)
     const changed = key !== lastKey
     lastKey = key
-    update({ snapshot, ...(changed ? { announcement: announcement(snapshot) } : {}) })
-    if (changed && previous) {
+    const wasOut = isLive(previous) && !isEligible(previous)
+    const eliminated = isLive(snapshot) && !wasOut ? eliminationText(snapshot) : ''
+    update({ snapshot, ...(changed || eliminated ? {
+      announcement: [eliminated, changed && announcement(snapshot)].filter(Boolean).join(' '),
+    } : {}) })
+    // The last cue this player gets: mute() follows below.
+    if (eliminated && previous) cue('out')
+    else if (changed && previous) {
       // Cue choice depends on phases only, which every player shares.
       if (!isLive(snapshot)) {
         if (snapshot.phase !== 'waiting') cue('end')

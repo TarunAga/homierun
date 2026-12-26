@@ -8,8 +8,8 @@ import {
 import { createBrowserCueOutput, type CueOutput } from './cues'
 import { PocketMode } from './PocketMode'
 import {
-  awayText, edgeDistanceText, edgeInfo, edgeWarnings, formatRadius, formatSeconds, isLive, isSealed,
-  outcomeText, phaseTitle, resultText, roundNumber, timerLabel, viewKind, type LiveSnapshot,
+  awayText, edgeDistanceText, edgeInfo, edgeWarnings, eliminationText, formatRadius, formatSeconds, isLive, isSealed,
+  outcomeOf, outcomeText, phaseTitle, resultText, roundNumber, timerLabel, viewKind, type LiveSnapshot,
 } from './view'
 import './match.css'
 
@@ -29,10 +29,6 @@ export interface MatchScreenProps {
 
 function deviceStore(): MatchStorage | null {
   try { return window.localStorage } catch { return null }
-}
-
-function outcomeOf(member: object) {
-  return 'outcome' in member ? member.outcome as keyof typeof outcomeText | null : null
 }
 
 function Roster({ snapshot }: { snapshot: Exclude<MatchState['snapshot'], null> }) {
@@ -163,17 +159,12 @@ function Live({ state, snapshot, controller, ports, output }: {
     next: snapshot.nextZone, position: state.position,
   })
   const urgent = edge.state === 'outside' || edge.state === 'uncertain' || edge.state === 'near'
-  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
-  const outcome = spectator && self ? outcomeOf(self) : null
 
   return <>
     <main className="match" inert={state.pocket}>
       <p className="match__eyebrow">{spectator ? 'Spectating' : 'HomieRun'}</p>
       <h1>{phaseTitle(snapshot)}</h1>
-      {spectator && <p className="match__card">
-        You are out{outcome ? `: ${outcomeText[outcome].toLowerCase()}` : ''}. Location sharing has stopped.
-        You can keep watching.
-      </p>}
+      {spectator && <p className="match__card">{eliminationText(snapshot)}</p>}
       <div className="match__timer">
         <span id="match-timer-label">{timerLabel(snapshot)}</span>
         <strong role="timer" aria-live="off" aria-labelledby="match-timer-label">
