@@ -78,6 +78,9 @@ export function judge(facts: StageFacts): Check[] {
   timing('Sync latency right after deadlines, p95', latencyMs.syncAfterDeadline, 'p95', 750, everyone)
   timing('Sync latency right after deadlines, p99', latencyMs.syncAfterDeadline, 'p99', 2000, everyone)
   timing('Database lock wait, p95 upper bound', lockWaitMs?.upperBound, 'p95', 100, Math.max(100, beats))
+  if (lockWaitMs && !lockWaitMs.upperBound) {
+    checks.at(-1)!.observed = `the sampler delivered ${Math.floor(lockWaitMs.coverage * 100)}%, longest gap ${lockWaitMs.longestGapMs} ms`
+  }
   limit('Unexpected failures', failures.share === null ? null : failures.share * 100, 1, { unit: '%' })
   // Judge each kind by itself. The many quick changes of the waiting room would hide a slow elimination.
   timing('Elimination on other phones, p95', propagationMs.elimination, 'p95', 5000,

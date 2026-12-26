@@ -131,8 +131,9 @@ describe('budget', () => {
 
   it('counts a lock wait that was not measured as such', () => {
     const input = facts(healthy())
-    input.summary.lockWaitMs!.upperBound = null
+    Object.assign(input.summary.lockWaitMs!, { upperBound: null, coverage: 0.23, longestGapMs: 70_000 })
     expect(verdict(judge(input))).toBe('incomplete')
+    expect(judge(input).find(({ status }) => status !== 'met')?.observed).toBe('the sampler delivered 23%, longest gap 70000 ms')
   })
 
   it('finds five bad minutes in a long run', () => {
