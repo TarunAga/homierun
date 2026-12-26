@@ -40,3 +40,8 @@ export function storedFixes(lobbyId: string) {
 export function expire(lobbyId: string) {
   query(`update game.lobbies set expires_at = clock_timestamp() - interval '1 second' where id = '${safe(lobbyId)}'`)
 }
+
+/** Sets how many matches may run at once. One is the default, and these games run side by side. */
+export function limitMatches(count: number) {
+  query(`select game.set_admission(true, ${Math.trunc(count)})`)
+}

@@ -15,6 +15,7 @@ const outDir = 'node_modules/.homierun/live'
 export default defineConfig({
   testDir: '.',
   outputDir: '../../../test-results/live',
+  globalSetup: './setup.ts',
   // Real rounds last at least 30 seconds, so run the independent games side by side.
   fullyParallel: true,
   workers: 4,
