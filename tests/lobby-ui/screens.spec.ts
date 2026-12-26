@@ -296,7 +296,7 @@ test('a pending "use my location" never overwrites the centre later', async ({ p
   expect(await watching(page)).toBe(1)
 })
 
-test('a park outline is only ever shown as the server clips it', async ({ page }) => {
+test('a park outline is only ever shown as the server clips it', async ({ page }, info) => {
   await page.goto(lobbyPath + '?park&holdpreview')
   await expect(page.getByText('Loading the playable zone')).toBeVisible()
   await expect(page.getByText(/Current zone ·/)).toHaveCount(0)
@@ -314,6 +314,7 @@ test('a park outline is only ever shown as the server clips it', async ({ page }
     settingsVersion: 2, settings: { ...window.server.lobby.settings, startRadiusM: 300 },
   }))
   await expect(page.getByText('Current zone · 300 m radius with park boundary')).toBeVisible()
+  await capture(page, info, 'lobby-park')
 })
 
 test('a late join or create reply does not pull the player back', async ({ page }) => {
