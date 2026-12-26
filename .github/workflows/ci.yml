@@ -58,3 +58,77 @@ jobs:
       - name: Stop local Supabase
         if: always() && steps.start.outcome != 'skipped'
         run: npx --no-install supabase stop --no-backup
+
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The seed decides who tags and in which order requests arrive. Repeat a run with its number.
+      TEST_SEED: ${{ github.run_id }}
+      PREVIOUS_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+    defaults:
+      run:
+        # Fails a step when the tests fail, although their output goes through a filter.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The rollback game builds the client of an earlier commit.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: test "$(npm --version)" = "11.6.2"
+      - run: npm ci
+      - run: npx --no-install playwright install --with-deps chromium
+      - name: Start local Supabase
+        id: start
+        run: npx --no-install supabase start --exclude studio,postgres-meta,edge-runtime,logflare,vector,imgproxy,realtime,storage-api,mailpit > /dev/null
+      - name: Apply migrations twice
+        run: node tests/api/live/migrations.mjs 2>&1 | node tests/redact.mjs test-results/logs/migrations.log
+      - name: Point the app at the local stack
+        id: env
+        run: |
+          npx --no-install supabase status -o json 2> /dev/null | node -e '
+            const { API_URL, PUBLISHABLE_KEY } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            if (!API_URL || !PUBLISHABLE_KEY) throw new Error("The local stack did not report its address and public key.")
+            process.stdout.write(`VITE_SUPABASE_URL=${API_URL}\nVITE_SUPABASE_PUBLISHABLE_KEY=${PUBLISHABLE_KEY}\n`)
+          ' > .env.local
+      # Each suite runs even when another one failed, so that one run shows everything.
+      - name: Race the database
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        run: |
+          {
+            status=0
+            for script in lobby/races schema/local clock/local scoring/local retention/local; do
+              echo "== $script"
+              python3 "supabase/tests/$script.py" "$PWD/node_modules/.bin/supabase" || status=1
+            done
+            exit "$status"
+          } 2>&1 | node tests/redact.mjs test-results/logs/races.log
+      - name: Test the public interface
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        run: npx --no-install vitest run --config tests/api/live/vitest.config.ts 2>&1 | node tests/redact.mjs test-results/logs/api.log
+      - name: Play in browsers
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        run: |
+          node tests/e2e/live/previous.mjs "$PREVIOUS_SHA"
+          npx --no-install playwright test --config tests/e2e/live/playwright.config.ts 2>&1 | node tests/redact.mjs test-results/logs/live.log
+      - name: Serve a clean release build with its headers
+        if: ${{ !cancelled() }}
+        env:
+          RUN_WRANGLER_DRY_RUN: '1'
+        run: node --test ops/release.test.mjs
+      # Only the filtered logs. Pages and traces can show an invite.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: live-logs
+          path: test-results/logs/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stop local Supabase
+        if: always() && steps.start.outcome != 'skipped'
+        run: npx --no-install supabase stop --no-backup
