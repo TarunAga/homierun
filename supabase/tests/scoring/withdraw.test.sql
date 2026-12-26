@@ -56,7 +56,7 @@ select is(scoring_test.rpc('stop_tracking_v1', clock_test.guest(1, 2), pg_temp.i
 select is(scoring_test.rpc('stop_tracking_v1', clock_test.guest(1, 2), pg_temp.input('{"requestId":"40000000-0000-4000-8000-000000000002"}'))
   -> 'revision', '11', 'A new stop with nothing to revoke is not a public change');
 select ok((pg_temp.member(1, 2)).withdrawn_at > (select withdrawn_at from cutoff), 'A new stop moves the cutoff');
-select is((select count(*) from game.request_keys where lobby_id = clock_test.lobby(1)), 2::bigint, 'Claims are bound to the lobby');
+select is((select count(*) from game.request_keys where lobby_id = clock_test.lobby(1)), 1::bigint, 'Only the stop that withdrew something is remembered');
 
 -- Limits
 update game.rate_buckets set hits = 60 where guest_id = clock_test.guest(1, 2);
@@ -65,6 +65,12 @@ select ok(r ->> 'code' = 'RATE_LIMITED' and (r ->> 'retryAfterMs')::integer betw
 select is((select count(*) from generate_series(3, 90) n where
   (scoring_test.rpc('stop_tracking_v1', clock_test.guest(1, 2), pg_temp.input(jsonb_build_object('requestId', scoring_test.uuid(4, n)))) ->> 'ok')::boolean),
   88::bigint, 'Stop is never throttled');
+select is((select count(*) from game.request_keys where guest_id = clock_test.guest(1, 2) and operation = 'stop_tracking_v1'),
+  1::bigint, 'Endless stops store nothing');
+truncate cutoff;
+insert into cutoff select withdrawn_at from pg_temp.member(1, 2);
+select scoring_test.rpc('stop_tracking_v1', clock_test.guest(1, 2), pg_temp.input());
+select is((pg_temp.member(1, 2)).withdrawn_at, (select withdrawn_at from cutoff), 'Retrying the first stop still changes nothing');
 
 -- Expiry
 update game.lobbies set created_at = now() - interval '3 hours', expires_at = clock_timestamp() - interval '1 second' where id = clock_test.lobby(1);
@@ -85,6 +91,8 @@ select is(scoring_test.stop(3, 2, 46, 1) ->> 'tracking', 'off', 'A tagger gets t
 select is(clock_test.evidence(3), 4::bigint, 'Every pair with that tagger is gone');
 select is((select count(*) from game.coverage where round_samples = 4 and last_qualified_at = clock_test.at(3, 40)), 5::bigint,
   'Coverage keeps its last receipt');
+select is(scoring_test.sync(3, 1, 46.5, scoring_test.fix(3, 47, 0)) ->> 'tracking', 'off', 'A reading stamped up to 2 s after the stop may predate it');
+select is((select count(*) from game.latest_fixes where seat_id = clock_test.seat(3, 1)), 0::bigint, 'And is not stored');
 select scoring_test.stop(3, 1, 60, 1);
 select is((pg_temp.member(3, 1)).withdrawn_at, clock_test.at(3, 45), 'A late retry leaves the cutoff alone');
 update game.members set capture_watermark = clock_test.at(3, 72) where seat_id = clock_test.seat(3, 3);
