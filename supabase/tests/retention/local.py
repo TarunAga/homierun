@@ -250,6 +250,19 @@ def check_sweeps(key, guests):
     expect(state(lobby) == "finished 14 finished", f"A late cancel left {state(lobby)}")
     drop(lobby)
 
+    # An operator cancels while a heartbeat holds the lobby, then plays on.
+    lobby = playing(guests[:3], 60)
+    request, operator = Background(), Background()
+    with Held(lobby):
+        request.start(lambda: sync(key, guests[1], lobby))
+        queued("sync_v1")
+        operator.start(lambda: one(f"changed || ' ' || status from game.cancel_match('{lobby}')"))
+        queued("cancel_match")
+    expect(request.finish()[0]["snapshot"]["phase"] == "dispersal" and operator.finish() == ["true cancelled"], "The operator could not cancel")
+    seen = rpc(key, guests[1], "resume_v1", lobbyId=str(lobby))
+    expect(seen["ok"] and seen["snapshot"]["phase"] == "cancelled" and state(lobby) == "cancelled 12 cancelled", "Players missed the cancellation")
+    drop(lobby)
+
     # The leader closes a waiting lobby just as it expires, in both orders.
     for sweep_first in (True, False):
         lobby = waiting(guests[:3])

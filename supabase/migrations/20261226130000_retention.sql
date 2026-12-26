@@ -270,6 +270,25 @@ begin
     max_live = coalesce(p_max_live, a.max_live) returning a.is_open, a.max_live;
 end $$;
 
+-- For an affected or abandoned match. Due transitions come first, so a match
+-- that already ended keeps its result. Players see an ordinary cancellation.
+create function game.cancel_match(p_lobby_id uuid) returns table (changed boolean, status text)
+language plpgsql set search_path = '' set lock_timeout = '5s' as $$
+declare ts timestamptz;
+begin
+  select l.status into status from game.lobbies l where l.id = p_lobby_id for update;
+  if not found then return query select false, 'unknown'; return; end if;
+  ts := clock_timestamp();
+  perform game.advance(p_lobby_id, ts);
+  select l.status into strict status from game.lobbies l where l.id = p_lobby_id;
+  changed := status = 'playing';
+  if changed then
+    perform game.cancel(p_lobby_id, ts, 'OPERATOR_CANCELLED');
+    status := 'cancelled';
+  end if;
+  return next;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- Guest cleanup. Only postgres may delete Auth rows and it cannot pass that
 -- on, so these two functions belong to it.
@@ -396,7 +415,7 @@ end $$;
 -- ---------------------------------------------------------------------------
 -- Privileges and schedule
 -- ---------------------------------------------------------------------------
-revoke all on function game.set_admission(boolean,integer), game.guest_is_idle(uuid,timestamptz),
+revoke all on function game.set_admission(boolean,integer), game.cancel_match(uuid), game.guest_is_idle(uuid,timestamptz),
   game.delete_idle_guests(integer) from public, anon, authenticated, service_role;
 revoke all on procedure game.each_lobby(text,timestamptz,integer,integer), game.run_sweep(), game.run_purge(),
   game.run_guests() from public, anon, authenticated, service_role;

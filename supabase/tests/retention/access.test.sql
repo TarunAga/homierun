@@ -18,18 +18,21 @@ select is((select string_agg(proname, ' ' order by proname) from pg_proc where p
 select throws_ok(format('select retention_test.as_jobs(%L)', q), '42501', null, 'Jobs cannot run: ' || q) from unnest(array[
   'select id::text from game.lobbies', 'select id::text from auth.users', 'delete from auth.users',
   'select game.advance(gen_random_uuid(), now())', 'select game.cancel(gen_random_uuid(), now(), ''x'')',
-  'select game.set_admission(false)', 'select game.health()', 'update game.admission set max_live = 9',
+  'select game.set_admission(false)', 'select game.cancel_match(gen_random_uuid())', 'select game.health()', 'update game.admission set max_live = 9',
   'select game.guest_is_idle(gen_random_uuid(), now())']) q;
 
 -- Everything this packet adds stays away from guests and the service key.
 create temporary table added on commit drop as select oid, proname, proowner::regrole::text as owner, prosecdef, prokind, proconfig from pg_proc
   where pronamespace = 'game'::regnamespace and proname = any (array['live_matches', 'check_admission', 'job_step', 'purge_rows', 'record_run',
-    'health', 'report_health', 'set_admission', 'guest_is_idle', 'delete_idle_guests', 'each_lobby', 'run_sweep', 'run_purge', 'run_guests']);
-select is(count(*), 14::bigint, 'Checked every new function') from added;
+    'health', 'report_health', 'set_admission', 'cancel_match', 'guest_is_idle', 'delete_idle_guests', 'each_lobby', 'run_sweep', 'run_purge', 'run_guests']);
+select is(count(*), 15::bigint, 'Checked every new function') from added;
 select is_empty($$ select proname, who from added, unnest(array['anon', 'authenticated', 'service_role']) who
   where has_function_privilege(who, oid, 'execute') $$, 'No API role can run any of them');
 select is_empty($$ select t, who from unnest(array['game.admission', 'game.job_runs']) t, unnest(array['anon', 'authenticated', 'service_role']) who
   where has_table_privilege(who, t, 'select,insert,update,delete') $$, 'Nor read the switch or the job totals');
+select is_empty($$ select who, call from unnest(array['anon', 'authenticated', 'service_role', 'homierun_engine', 'homierun_jobs']) who,
+  unnest(array['game.cancel_match(uuid)', 'game.set_admission(boolean,integer)']) call where has_function_privilege(who, call, 'execute') $$,
+  'Only an operator can cancel a match or change admission');
 select ok(not has_table_privilege('homierun_engine', 'game.admission', 'insert,update,delete,truncate')
   and not has_function_privilege('homierun_engine', 'game.set_admission(boolean,integer)', 'execute'), 'The game engine cannot change admission');
 select is_empty($$ select proname from added where prokind = 'f' and not coalesce(proconfig @> array['search_path=""'], false) $$, 'Functions pin an empty search path');
