@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { outcomes, roles, storedFixes } from './database'
+import { expire, outcomes, roles, storedFixes } from './database'
 import { createLobby, Player, start } from './players'
 
 test('one round: a catch, a boundary exit and a stop the server never heard', async ({ browser }) => {
@@ -63,7 +63,7 @@ test('waiting room: settings, leadership, replaced invites, leaving and cancelli
   const players = [oak, pine, rowan]
   try {
     await rowan.join(code)
-    await expect(rowan.heading('Lobby')).toBeVisible()
+    await expect(rowan.page).toHaveURL(new RegExp('/lobby/' + lobbyId))
 
     // A reload before joining forgets the link, so the code still has to work.
     await pine.page.reload()
@@ -143,3 +143,39 @@ test('waiting room: settings, leadership, replaced invites, leaving and cancelli
     await Promise.all(players.map(player => player.close()))
   }
 })
+
+// The commands answer an expired lobby differently: PHASE_CHANGED from Ready, NOT_MEMBER from Start.
+for (const [action, code] of [['ready', 'PHASE_CHANGED'], ['start', 'NOT_MEMBER']] as const) {
+  test(`an expired lobby closes for everyone when ${action} finds it first`, async ({ browser }) => {
+    const elder = await Player.open(browser, 'Elder')
+    const { lobbyId, code: joinCode } = await createLobby(elder, { rounds: [30] })
+    const [fir, hazel] = await Promise.all([Player.open(browser, 'Fir', '/join'), Player.open(browser, 'Hazel', '/join')])
+    const players = [elder, fir, hazel]
+    try {
+      await Promise.all([fir.join(joinCode), hazel.join(joinCode)])
+      await Promise.all(players.map(player => player.ready()))
+      if (action === 'ready') {
+        await elder.button('Not ready').click()
+        await expect(elder.button('I’m ready')).toBeEnabled()
+      } else await expect(elder.button('Start game')).toBeEnabled()
+      // Hold heartbeats, so that the command is what discovers the expiry.
+      let release = () => {}
+      const held = new Promise<void>(resolve => { release = resolve })
+      await Promise.all(players.map(player => player.page.route('**/rpc/sync_v1', async route => {
+        await held
+        await route.continue().catch(() => {})
+      })))
+      expire(lobbyId)
+      await elder.button(action === 'ready' ? 'I’m ready' : 'Start game').click()
+      const command = action === 'ready' ? 'set_ready_v1' : 'start_match_v1'
+      await expect.poll(() => elder.replies(command).at(-1)?.reply.code).toBe(code)
+      release()
+      for (const player of players) {
+        await expect(player.heading('Lobby cancelled')).toBeVisible()
+        await player.expectGps(0)
+      }
+    } finally {
+      await Promise.all(players.map(player => player.close()))
+    }
+  })
+}

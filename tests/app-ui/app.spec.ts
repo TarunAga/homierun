@@ -95,7 +95,7 @@ test('an invite link joins after one human check and leaves no trace of the toke
   expect(page.url()).not.toContain(token)
   // A returning guest is not checked again.
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Lobby' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Lobby', exact: true })).toBeVisible()
   expect(seen.signups).toHaveLength(1)
   expect(seen.refused).toEqual([])
 })

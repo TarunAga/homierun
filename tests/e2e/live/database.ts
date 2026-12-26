@@ -35,3 +35,8 @@ export function storedFixes(lobbyId: string) {
   return Number(query(`select count(*) from game.latest_fixes f join game.matches g on g.id = f.match_id
     where g.lobby_id = '${safe(lobbyId)}'`)[0]![0])
 }
+
+/** Ages a waiting lobby past its lifetime, which otherwise takes half an hour. */
+export function expire(lobbyId: string) {
+  query(`update game.lobbies set expires_at = clock_timestamp() - interval '1 second' where id = '${safe(lobbyId)}'`)
+}

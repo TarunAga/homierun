@@ -195,7 +195,7 @@ test('a full game: join, ready, hidden catch, reveal, spectate and results', asy
       await expect(aster.button('Create a lobby')).toBeVisible()
     })
 
-    expect(everyone.map(player => player.mostSyncs)).toEqual([1, 1, 1, 1, 1])
+    expect(everyone.map(player => player.overlappingSyncs)).toEqual([0, 0, 0, 0, 0])
     expect(everyone.flatMap(player => player.errors)).toEqual([])
     expect(everyone.flatMap(player => player.calls.filter(call => call.status >= 400))).toEqual([])
   } finally {
