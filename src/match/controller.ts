@@ -23,6 +23,8 @@ type Permission = Awaited<ReturnType<MatchPorts['location']['permission']>>
 export interface MatchState {
   snapshot: Snapshot | null
   connection: 'connecting' | 'ok' | 'lost' | 'gone'
+  /** The connection is lost because this browser has no usable guest session, not because of the network. */
+  sessionLost: boolean
   /** After 'gone': the lookup for finished results. 'failed' means it can be tried again. */
   results: 'none' | 'checking' | 'failed'
   /** Null means the countdown needs a fresh server reply: show "Syncing". */
@@ -111,7 +113,7 @@ export function createMatchController({
   }
 
   let state: MatchState = {
-    snapshot: null, connection: 'connecting', results: 'none', secondsLeft: null, health: 'off', position: null,
+    snapshot: null, connection: 'connecting', sessionLost: false, results: 'none', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', resuming: true, sound: 'off', vibration: false, announcement: '', awaySeconds: null,
     reveal: false,
@@ -322,7 +324,7 @@ export function createMatchController({
       return
     }
     adoptChoice()
-    update({ connection: 'ok', serverTracking: reply.tracking })
+    update({ connection: 'ok', sessionLost: false, serverTracking: reply.tracking })
     if (reply.snapshot) accept(reply.snapshot)
     else if (!state.snapshot) return
     if (stale && visible) {
@@ -340,9 +342,9 @@ export function createMatchController({
     if (state.stopped === 'unconfirmed') void sendStop()
   }
 
-  // Every transport failure is shown the same way; the sync loop retries on its own.
-  function onError() {
-    update({ connection: 'lost' })
+  // The sync loop retries on its own.
+  function onError(error?: TransportError) {
+    update({ connection: 'lost', sessionLost: error?.code === 'SESSION' })
     tick()
   }
 

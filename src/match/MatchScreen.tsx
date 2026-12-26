@@ -68,6 +68,10 @@ function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
   </section>
 }
 
+const lostText = (state: MatchState) => state.sessionLost
+  ? 'Couldn’t restore your guest session. Retrying… A seat belongs to the browser that joined, so open the game there.'
+  : 'Can’t reach the game server. Reconnecting…'
+
 /** Takes focus when it replaces a live screen whose controls are gone. */
 function FocusedHeading({ children }: { children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
@@ -192,7 +196,7 @@ function Live({ state, snapshot, controller, ports, output }: {
         </strong>
       </div>
       {state.connection === 'lost' && <div className="match__card" role="status">
-        <p>Can’t reach the game server. Reconnecting…</p>
+        <p>{lostText(state)}</p>
         <button type="button" onClick={controller.retryConnection}>Retry now</button>
       </div>}
 
@@ -315,7 +319,7 @@ function Connected({
     </main> : !snapshot ? <main className="match">
       <h1>Connecting</h1>
       <p role="status">{state.connection === 'lost'
-        ? 'Can’t reach the game server. Reconnecting…' : 'Loading the match…'}</p>
+        ? lostText(state) : 'Loading the match…'}</p>
       <button type="button" onClick={controller.retryConnection}>Retry now</button>
       <button type="button" onClick={onHome}>Back to home</button>
     </main> : isLive(snapshot)
