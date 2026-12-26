@@ -64,7 +64,7 @@ select ok(not pg_temp.refreshed(), 'Nor does one near the edge');
 select pg_temp.sync(pg_temp.fresh('{}', 10.5)), pg_temp.sync(pg_temp.fresh('{}', -3));
 select ok(not pg_temp.refreshed(), 'Nor does an old or future one');
 update game.members set ready_version = null, ready_fix_at = null where seat_id = clock_test.seat(1, 2);
-select is(pg_temp.sync(pg_temp.fresh()) -> 'tracking', 'null', 'A player who is not ready is not tracked');
+select is(pg_temp.sync(pg_temp.fresh()) ->> 'tracking', 'off', 'A player who is not ready is not tracked');
 select ok(m.ready_version is null and m.ready_fix_at is null, 'A heartbeat cannot make anyone ready') from pg_temp.member(1, 2) m;
 select is(scoring_test.revision(1), 10::bigint, 'Heartbeats never change the public revision');
 update game.members set heartbeat_at = '2026-01-01' where lobby_id = clock_test.lobby(1);
@@ -144,6 +144,6 @@ reset role;
 create function pg_temp.break_fix() returns trigger language plpgsql as $$ begin raise 'position 0 0'; end $$;
 create trigger broken before update on game.members for each row execute function pg_temp.break_fix();
 select throws_ok(format('select scoring_test.rpc(%L, %L, %L)', 'sync_v1', clock_test.guest(5, 1), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(5)))),
-  'PT500', 'UNAVAILABLE', 'An unexpected failure is hidden');
+  'PT503', 'UNAVAILABLE', 'An unexpected failure is hidden');
 select * from finish();
 rollback;

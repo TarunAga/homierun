@@ -88,11 +88,14 @@ begin
     if m.revealed_at is not null and exists (
       select from game.outcomes o where o.match_id = m.id and o.seat_id = p_seat_id) then return null; end if;
   end if;
-  if player.withdrawn_at is not null then return 'off'; end if;
   if l.status = 'waiting' then
-    return case when player.ready_version = l.settings_version then
-      case when player.ready_fix_at >= p_now - interval '10 seconds' then 'good' else 'stale' end end;
+    -- Only a ready player's readings are used. The cutoff alone does not say
+    -- why, since it also follows a plain change of mind about being ready.
+    return case when player.ready_version is distinct from l.settings_version then 'off'
+      when player.ready_fix_at >= p_now - interval '10 seconds' then 'good' else 'stale' end;
   end if;
+  -- Everyone starts ready, so in play only a stop leaves a cutoff in place.
+  if player.withdrawn_at is not null then return 'off'; end if;
   if m.phase <> 'active' then return null; end if;
   select * into fix from game.latest_fixes where match_id = m.id and seat_id = p_seat_id;
   if not found then
@@ -419,13 +422,14 @@ begin
   if not found then return game.failure('NOT_MEMBER'); end if;
   return game.live_action(p_operation, command || jsonb_build_object('lobbyId', lobby),
     caller.seat_id, caller.locked_at);
-exception when others then
+exception when query_canceled or others then
+  -- OTHERS does not include a statement timeout.
   -- require_guest refuses unknown and deleted accounts with this message. Any
   -- other missing privilege is a fault in the deployment.
   if sqlstate = '42501' and sqlerrm = 'FORBIDDEN' then return game.failure('FORBIDDEN'); end if;
   -- The browser retries a 5xx. Neither it nor the log sees row contents.
   raise log '% failed with SQLSTATE %', p_operation, sqlstate;
-  raise exception using errcode = 'PT500', message = 'UNAVAILABLE';
+  raise exception using errcode = 'PT503', message = 'UNAVAILABLE';
 end $$;
 
 -- ---------------------------------------------------------------------------
