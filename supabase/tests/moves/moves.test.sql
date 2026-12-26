@@ -8,9 +8,9 @@ select no_plan();
 create temporary table base on commit drop as select clock_test.settings() as settings;
 select is(game.normalize_settings(settings) ?| array['snitch','taunt'], false, 'No key when off') from base;
 select is(game.clock_settings(settings) ?| array['snitch','taunt'], false, 'Nor in a public projection') from base;
-select is(game.normalize_settings(settings || on_), settings || on_, 'Keep ' || on_::text),
-  is(game.clock_settings(settings || on_) @> on_, true, 'And publish ' || on_::text)
-  from base, unnest(array['{"snitch":true}', '{"taunt":true}', '{"snitch":true,"taunt":true}']::jsonb[]) on_;
+select check_ from base, unnest(array['{"snitch":true}', '{"taunt":true}', '{"snitch":true,"taunt":true}']::jsonb[]) on_,
+  lateral (values (is(game.normalize_settings(settings || on_), settings || on_, 'Keep ' || on_::text)),
+    (is(game.clock_settings(settings || on_) @> on_, true, 'And publish ' || on_::text))) v(check_);
 select is(game.normalize_settings(settings || patch::jsonb), null, 'Reject ' || patch) from base cross join unnest(array[
   '{"snitch":false}', '{"snitch":null}', '{"taunt":1}', '{"taunt":"true"}', '{"snitch":true,"extra":1}',
   '{"snitch":true,"roundSeconds":[300],"breakSeconds":[]}', '{"taunt":true,"startRadiusM":1}']) patch;
@@ -79,7 +79,8 @@ select is(pg_temp.moves(1, 2, 387), '{}', 'The tagger waits no longer');
 select is(pg_temp.meet(2, 1, 370), 'none', 'Caught');
 select pg_temp.at(2, 3, 374, 84, 2, 0);
 create temporary table answer on commit drop as select pg_temp.move(2, 1, 375, 'snitch', null, scoring_test.uuid(5, 1)) as reply;
-select is(reply -> 'ok', 'true', 'Snitched'), is(reply -> 'moves', jsonb_build_object('safe',
+select is(reply -> 'ok', 'true', 'Snitched') from answer;
+select is(reply -> 'moves', jsonb_build_object('safe',
   jsonb_build_object('seatId', clock_test.seat(2, 2), 'until', pg_temp.time(2, 395))), 'A head start of 20 seconds') from answer;
 select is(pg_temp.moves(2, 2, 376), jsonb_build_object(
   'blocked', jsonb_build_array(jsonb_build_object('seatId', clock_test.seat(2, 1), 'until', pg_temp.time(2, 395))),
