@@ -1,0 +1,5 @@
+{
+  "note": "Production is never a load target. Add every production project reference and host here. Staging stays refused while this list is empty.",
+  "projectRefs": [],
+  "hosts": []
+}
