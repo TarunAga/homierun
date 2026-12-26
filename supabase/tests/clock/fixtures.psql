@@ -3,6 +3,14 @@
 create schema clock_test;
 grant usage on schema clock_test to homierun_engine;
 
+-- Suites start many matches at once. Where W10 is present, lift its limit for
+-- this transaction only.
+do $cap$ begin
+  if to_regclass('game.admission') is not null then
+    update game.admission set is_open = true, max_live = 100;
+  end if;
+end $cap$;
+
 -- Stand in for W05 only where its migration is absent.
 do $stubs$ begin
   if to_regprocedure('game.failure(text,integer)') is null then
