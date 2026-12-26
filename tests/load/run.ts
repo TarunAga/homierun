@@ -280,7 +280,7 @@ export async function main(args: readonly string[]): Promise<number> {
       report.unfinishedStage = { name: stage.name, gamesFinished: results.length, ...summarize({
         requests, propagation: results.flatMap(({ propagation }) => propagation),
         // Lock waits are evaluated only at the end of a stage.
-        waits: [], lockSampleMs: null, minutes: elapsed(), matches: results.length,
+        waits: [], lockSampleMs: null, minutes: elapsed(), matches: results.length, players: stage.players,
       }) }
       save()
     }, 60_000)
@@ -381,7 +381,7 @@ export async function main(args: readonly string[]): Promise<number> {
 
     const summary = summarize({
       requests, propagation: results.flatMap(({ propagation }) => propagation),
-      waits: sampled?.waits ?? [], lockSampleMs: db ? lockSampleMs : null, minutes, matches: results.length,
+      waits: sampled?.waits ?? [], lockSampleMs: db ? lockSampleMs : null, minutes, matches: results.length, players: stage.players,
     })
     const firstGames = [...results].sort((a, b) => a.startedAt - b.startedAt).slice(0, teams.length)
     const spread = (values: number[]) => values.length === teams.length ? Math.max(...values) - Math.min(...values) : Infinity
@@ -400,6 +400,8 @@ export async function main(args: readonly string[]): Promise<number> {
         'simultaneous starts': spread(firstGames.map(({ startedAt }) => startedAt)) < 1000,
         'synchronized deadlines': spread(firstGames.map(({ roundOneEndsAt }) => roundOneEndsAt)) < 1000,
       } : {}),
+      // Tokens last an hour and are renewed after half of it.
+      ...(stage.minMinutes >= 30 ? { 'session renewal': requests.some(({ name, result }) => name === 'auth_token' && result === 'ok') } : {}),
       ...(stage.then.length ? {
         'game turnover': results.length > teams.length,
         ...(stage.lobbies > 1 ? { 'staggered games':

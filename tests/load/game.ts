@@ -25,10 +25,7 @@ const phaseOf = (snapshot: Snapshot | undefined) =>
 
 /** Creates a lobby, lets everyone join and get ready. Returns its ID. */
 async function gather(world: World, phones: Phone[], leader: Phone, options: GameSettings, ledger: GameLedger) {
-  for (const phone of phones) {
-    phone.close()
-    Object.assign(phone, { ledger, snapshot: undefined, sharing: true, position: { x: 0, y: 0 }, goal: { x: 0, y: 0 } })
-  }
+  for (const phone of phones) phone.begin(ledger)
   const secret = invite()
   const name = (phone: Phone) => `Load ${phone.index + 1}`
   const created = await leader.command('create_lobby_v1', () => ({ name: name(leader), settings: options, ...secret }))

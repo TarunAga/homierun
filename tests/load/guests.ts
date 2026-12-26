@@ -4,6 +4,8 @@ import type { Target } from './target'
 export interface Guest {
   id: string
   token: string
+  /** Still in use by a request that is being retried while the session is renewed. */
+  previousToken?: string
   refreshToken: string
   expiresAt: number
   lifeMs: number
@@ -22,6 +24,7 @@ async function authenticate(target: Target, path: string, body: object) {
 function read(guest: Partial<Guest>, data: Record<string, unknown>): Guest {
   const lifeMs = Number(data.expires_in) * 1000
   return Object.assign(guest, {
+    ...(guest.token ? { previousToken: guest.token } : {}),
     token: String(data.access_token), refreshToken: String(data.refresh_token), lifeMs, expiresAt: Date.now() + lifeMs,
   }) as Guest
 }

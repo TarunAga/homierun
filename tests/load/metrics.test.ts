@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { exitCode, judge, verdict, type StageFacts } from './budget'
-import { lockWaitBound, percentiles, summarize, type RequestRecord } from './metrics'
+import { heartbeatOverlap, lockWaitBound, percentiles, summarize, type RequestRecord } from './metrics'
 
 const record = (change: Partial<RequestRecord> = {}): RequestRecord => ({
   stage: 'test', group: 'game', name: 'sync_v1', ms: 20, burst: false, result: 'ok', code: '',
-  requestBytes: 300, requestHeaderBytes: 1000, responseBytes: 150, responseHeaderBytes: 400, ...change,
+  at: 0, beat: null, requestBytes: 300, requestHeaderBytes: 1000, responseBytes: 150, responseHeaderBytes: 400, ...change,
 })
 const many = (count: number, change: (index: number) => Partial<RequestRecord>) =>
   Array.from({ length: count }, (_, index) => record(change(index)))
@@ -13,7 +13,7 @@ function facts(requests: RequestRecord[], change: Partial<StageFacts> = {}): Sta
   return {
     name: 'test', minMinutes: 1, violations: 0, scenarios: { turnover: true }, alerts: [], slowestJobMs: 20, clientDelayMs: 16,
     summary: summarize({
-      requests, waits: [], lockSampleMs: 50, minutes: 2, matches: 1,
+      requests, waits: [], lockSampleMs: 50, minutes: 2, matches: 1, players: 20,
       propagation: [{ kind: 'elimination', ms: 2900 }, { kind: 'reveal', ms: 100 }],
     }),
     ...change,
@@ -35,11 +35,20 @@ describe('numbers', () => {
     expect(lockWaitBound([...waits, ...waits], 1000, 50)).toMatchObject({ p95: 450 })
   })
 
+  it('tells phones in step from phones spread over the cycle', () => {
+    const beats = (offset: (phone: number) => number) => many(200, i => ({
+      at: Math.floor(i / 10) * 3000 + offset(i % 10), beat: { game: 'a', afterDeadline: true },
+    }))
+    expect(heartbeatOverlap(beats(phone => phone * 10), 10, true)).toBe(100)
+    expect(heartbeatOverlap(beats(phone => phone * 300), 10, true)).toBe(0)
+    expect(heartbeatOverlap(beats(() => 0), 10, false)).toBeNull()
+  })
+
   it('keeps the deliberate overload and cut connections out of the budget', () => {
     const summary = summarize({
       requests: [...many(10, () => ({})), record({ group: 'pressure', ms: 9000, result: 'failed', code: '503' }),
         record({ result: 'cut', ms: 1 })],
-      propagation: [], waits: [], lockSampleMs: null, minutes: 1, matches: 2,
+      propagation: [], waits: [], lockSampleMs: null, minutes: 1, matches: 2, players: 20,
     })
     expect(summary.latencyMs.sync).toMatchObject({ count: 10, max: 20 })
     expect(summary.failures).toMatchObject({ unexpected: 0, share: 0, codes: { 'sync_v1 failed 503': 1 } })

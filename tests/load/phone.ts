@@ -79,15 +79,20 @@ export function createWire(world: World, phones: () => Iterable<Phone>, send: ty
     const auth = url.pathname.startsWith('/auth/')
     const name = auth ? `auth_${url.pathname.split('/').at(-1)}` : url.pathname.split('/').at(-1)!
     let phone: Phone | undefined
-    if (!auth) for (const candidate of phones()) if (candidate.guest.token === bearer) phone = candidate
+    if (!auth) for (const candidate of phones()) {
+      if (candidate.guest.token === bearer || candidate.guest.previousToken === bearer) phone = candidate
+    }
     if (!auth && !phone) throw new Error('A request came from no known phone.')
 
     const signal = init?.signal
     const body = String(init?.body ?? '')
+    // Only the regular loop. A second request right after a refusal belongs to the same heartbeat.
+    const beat = name === 'sync_v1' && phone ? phone.beat() : null
+    const at = performance.now()
     const record = (result: RequestRecord['result'], code: string, ms: number, text = '', reply?: Response) =>
       world.record({
         stage: world.stage, group: phone?.group ?? 'game', name, ms, burst: phone?.nearDeadline(world.clock.at()) ?? false,
-        result, code, requestBytes: Buffer.byteLength(body), requestHeaderBytes: headerBytes(headers) + url.pathname.length + 40,
+        at, beat, result, code, requestBytes: Buffer.byteLength(body), requestHeaderBytes: headerBytes(headers) + url.pathname.length + 40,
         responseBytes: Buffer.byteLength(text), responseHeaderBytes: reply ? headerBytes(reply.headers) + 15 : 0,
       })
     const cut = () => {
@@ -191,6 +196,27 @@ export class Phone {
     const next = reply.deadline === null ? Infinity : Date.parse(reply.deadline)
     if (next !== this.deadline && Number.isFinite(this.deadline)) this.passed = this.deadline
     this.deadline = next
+  }
+
+  /** Forgets the previous game. */
+  begin(ledger: GameLedger) {
+    this.close()
+    this.ledger = ledger
+    this.snapshot = undefined
+    this.sharing = true
+    this.position = { x: 0, y: 0 }
+    this.goal = { x: 0, y: 0 }
+    this.deadline = Infinity
+    this.passed = -Infinity
+    this.lastBeat = -Infinity
+  }
+
+  private lastBeat = -Infinity
+  beat() {
+    const now = performance.now()
+    if (now - this.lastBeat < 1000 || !this.lobbyId) return null
+    this.lastBeat = now
+    return { game: this.lobbyId, afterDeadline: Number.isFinite(this.passed) }
   }
 
   nearDeadline(now: number) {

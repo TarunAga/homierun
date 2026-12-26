@@ -98,6 +98,15 @@ describe('a simulated phone', () => {
     expect(problems).toHaveLength(1)
   })
 
+  it('still knows a phone whose session was renewed during a retry', async () => {
+    const phone = connect(answer({ ok: false, code: 'PHASE_CHANGED' }))
+    const reply = phone.command('sync_v1', () => sync)
+    await Promise.resolve()
+    Object.assign(phone.guest, { previousToken: phone.guest.token, token: 'renewed' })
+    await expect(reply).resolves.toMatchObject({ code: 'PHASE_CHANGED' })
+    Object.assign(phone.guest, { token: 'secret-token' })
+  })
+
   it('keeps tokens out of the records', async () => {
     await connect(answer({ ok: false, code: 'PHASE_CHANGED' })).command('sync_v1', () => sync)
     expect(JSON.stringify(records)).not.toContain('secret-token')

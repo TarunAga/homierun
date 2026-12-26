@@ -12,6 +12,10 @@ export interface RequestRecord {
   ms: number
   /** Sent within three seconds after a deadline of its game. */
   burst: boolean
+  /** When it was sent, in milliseconds. */
+  at: number
+  /** The game of a heartbeat, and whether that game had already passed a deadline. */
+  beat: { game: string; afterDeadline: boolean } | null
   /** An error code of the game, or a failure of the service. */
   result: 'ok' | 'refused' | 'failed' | 'cut'
   code: string
@@ -51,6 +55,35 @@ export function lockWaitBound(waits: readonly LockWait[], requests: number, inte
   return percentiles([...seen, ...Array<number>(unseen).fill(intervalMs)])
 }
 
+/**
+ * How much the phones of one game ask at the same moment: the average share of the other phones that send a
+ * heartbeat within 150 ms of any heartbeat. Phones spread evenly over a 3 s cycle would give 10%.
+ */
+export function heartbeatOverlap(requests: readonly RequestRecord[], players: number, afterDeadline: boolean) {
+  const games = new Map<string, number[]>()
+  for (const { at, beat } of requests) {
+    if (beat?.afterDeadline === afterDeadline) {
+      const times = games.get(beat.game)
+      if (times) times.push(at)
+      else games.set(beat.game, [at])
+    }
+  }
+  let beats = 0
+  let near = 0
+  for (const times of games.values()) {
+    times.sort((a, b) => a - b)
+    let from = 0
+    let to = 0
+    for (const time of times) {
+      while (times[from]! < time - 150) from++
+      while (to < times.length && times[to]! <= time + 150) to++
+      beats++
+      near += to - from - 1
+    }
+  }
+  return beats && players > 1 ? round(100 * near / beats / (players - 1)) : null
+}
+
 export interface StageNumbers {
   requests: RequestRecord[]
   propagation: Propagation[]
@@ -58,11 +91,12 @@ export interface StageNumbers {
   lockSampleMs: number | null
   minutes: number
   matches: number
+  players: number
 }
 
 const mean = (values: number[]) => values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0
 
-export function summarize({ requests, propagation, waits, lockSampleMs, minutes, matches }: StageNumbers) {
+export function summarize({ requests, propagation, waits, lockSampleMs, minutes, matches, players }: StageNumbers) {
   const game = requests.filter(({ group }) => group === 'game')
   // A connection that this run cut by itself says nothing about the service.
   const answered = game.filter(({ result }) => result !== 'cut')
@@ -93,6 +127,11 @@ export function summarize({ requests, propagation, waits, lockSampleMs, minutes,
       syncAfterDeadline: times(({ name, burst }) => name === 'sync_v1' && burst),
       commands: times(({ name }) => name !== 'sync_v1'),
       start: times(({ name }) => name === 'start_match_v1'),
+    },
+    heartbeatOverlapPercent: {
+      ifSpreadEvenly: 10,
+      beforeFirstDeadline: heartbeatOverlap(answered, players, false),
+      afterFirstDeadline: heartbeatOverlap(answered, players, true),
     },
     failures: {
       unexpected: failed.length,
