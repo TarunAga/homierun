@@ -6,11 +6,20 @@ const at = (time: string) => Date.parse(`2026-12-15T${time}Z`)
 type AnySnapshot = { revision: number; deadline: string | null }
 
 /** Sends one reply to a phone 40 ms after the server made it. */
-function send(ledger: GameLedger, phone: number, time: string, snapshot: AnySnapshot, extra: object = {}, delay = 40) {
+function send(ledger: GameLedger, phone: number, time: string, snapshot: AnySnapshot, extra: object = {}, delay = 40,
+  withFix = false) {
   const reply = { ok: true, serverNow: new Date(at(time)).toISOString(), deadline: snapshot.deadline,
     revision: snapshot.revision, tracking: null, snapshot, ...extra }
-  return ledger.observe({ phone, text: JSON.stringify(reply), sentAt: at(time) - 10, receivedAt: at(time) + delay })
+  return ledger.observe({ phone, text: JSON.stringify(reply), sentAt: at(time) - 10, receivedAt: at(time) + delay, withFix })
 }
+
+const refuse = (ledger: GameLedger, phone: number, time: string, code: string) =>
+  ledger.observe({ phone, text: JSON.stringify({ ok: false, code }), sentAt: at(time) - 10, receivedAt: at(time) + 40 })
+
+/** The same state after the last hider was caught. */
+const allOut = <T extends { roster: readonly object[] }>(snapshot: T) => ({
+  ...snapshot, roster: snapshot.roster.map(seat => 'role' in seat && seat.role === 'hider' ? { ...seat, outcome: 'caught' } : seat),
+})
 
 function play(ledger = new GameLedger()) {
   for (const phone of [1, 2, 3]) {
@@ -56,6 +65,37 @@ describe('a correct game', () => {
     expect(ledger.violations).toEqual([])
   })
 
+  it('may end early once no hider is left', () => {
+    for (const time of ['10:05:30.050', '10:07:00.000']) {
+      const ledger = new GameLedger()
+      send(ledger, 1, '10:00:01.000', snapshots.dispersal)
+      send(ledger, 1, '10:01:00.000', snapshots.sealed)
+      send(ledger, 1, time, { ...allOut(snapshots.finished), revision: 13, result: { winner: 'taggers' } } as never)
+      ledger.finish()
+      expect(ledger.violations).toEqual([])
+    }
+  })
+
+  it('lets a player stop sharing and return in round one', () => {
+    const ledger = new GameLedger()
+    send(ledger, 1, '10:01:00.000', snapshots.sealed, { tracking: 'good' })
+    ledger.pause(1)
+    send(ledger, 1, '10:01:03.000', snapshots.sealed, { tracking: 'off' })
+    ledger.resume(1)
+    send(ledger, 1, '10:01:09.000', snapshots.sealed, { snapshot: null, tracking: 'off' })
+    send(ledger, 1, '10:01:12.000', snapshots.sealed, { snapshot: null, tracking: 'good' }, 40, true)
+    // Without signal a reading grows old, for every player alike.
+    send(ledger, 1, '10:01:40.000', snapshots.sealed, { snapshot: null, tracking: 'stale' })
+    expect(ledger.violations).toEqual([])
+  })
+
+  it('accepts the refusal at the end of round one', () => {
+    const ledger = new GameLedger()
+    send(ledger, 1, '10:01:00.000', snapshots.sealed)
+    refuse(ledger, 1, '10:05:30.010', 'PHASE_CHANGED')
+    expect(ledger.violations).toEqual([])
+  })
+
   it('returns refusals without judging them', () => {
     const ledger = new GameLedger()
     expect(ledger.observe({ phone: 1, text: '{"ok":false,"code":"PHASE_CHANGED"}', sentAt: 0, receivedAt: 1 }))
@@ -67,11 +107,54 @@ describe('a correct game', () => {
 describe('faults', () => {
   const leak = (change: object) => ({ ...snapshots.sealed, ...change })
   const cases: [string, string, (ledger: GameLedger) => void][] = [
-    ['a role before the reveal', 'schema', ledger => send(ledger, 1, '10:01:00.000',
+    ['a role before the reveal', 'sealed field', ledger => send(ledger, 1, '10:01:00.000',
       leak({ roster: snapshots.sealed.roster.map(seat => ({ ...seat, role: 'hider' })) }))],
-    ['a sealed word where the schema allows text', 'sealed field', ledger =>
-      send(ledger, 1, '10:01:00.000', leak({ roster: snapshots.sealed.roster.map((seat, i) =>
-        i ? seat : { ...seat, name: 'caught' }) }))],
+    ['any other shape', 'schema', ledger => send(ledger, 1, '10:01:00.000', leak({ eliminatedCount: 1 }))],
+    ['a reveal before the end of round one', 'before its time', ledger => {
+      send(ledger, 1, '10:00:01.000', snapshots.dispersal)
+      send(ledger, 1, '10:01:00.000', snapshots.sealed)
+      send(ledger, 1, '10:04:30.000', snapshots.intermission)
+    }],
+    ['a round that opens during the break', 'before its time', ledger => {
+      send(ledger, 1, '10:00:01.000', snapshots.dispersal)
+      send(ledger, 1, '10:01:00.000', snapshots.sealed)
+      send(ledger, 1, '10:05:31.000', snapshots.intermission)
+      send(ledger, 1, '10:05:40.000', snapshots.active)
+    }],
+    ['a game that ends early with a survivor', 'early with hiders left', ledger => {
+      play(ledger)
+      send(ledger, 1, '10:07:00.000', { ...snapshots.finished, revision: 15 })
+    }],
+    ['a game that goes on without hiders', 'without any hider', ledger => {
+      play(ledger)
+      send(ledger, 1, '10:07:00.000', { ...allOut(snapshots.active), revision: 15, eligible: false } as never)
+    }],
+    ['a result that contradicts the outcomes', 'does not match the outcomes', ledger => {
+      play(ledger)
+      send(ledger, 1, '10:07:00.000', { ...allOut(snapshots.finished), revision: 15 } as never)
+    }],
+    ['a wrong own eligibility', 'own outcome', ledger =>
+      send(ledger, 1, '10:06:01.000', { ...snapshots.active, eligible: false } as never)],
+    ['tracking that goes off for a phone that shares', 'Tracking feedback', ledger => {
+      send(ledger, 1, '10:01:00.000', snapshots.sealed, { tracking: 'good' })
+      send(ledger, 1, '10:01:03.000', snapshots.sealed, { snapshot: null, tracking: 'off' })
+    }],
+    ['a good reading that is called stale', 'Tracking feedback', ledger => {
+      send(ledger, 1, '10:01:00.000', snapshots.sealed, { tracking: 'good' })
+      send(ledger, 1, '10:01:03.000', snapshots.sealed, { snapshot: null, tracking: 'stale' }, 40, true)
+    }],
+    ['a refusal for one phone in round one', 'refused during round one', ledger => {
+      send(ledger, 1, '10:01:00.000', snapshots.sealed, { tracking: 'good' })
+      refuse(ledger, 1, '10:01:03.000', 'NOT_READY')
+    }],
+    ['another deadline without a change', 'another deadline', ledger => {
+      send(ledger, 1, '10:01:00.000', snapshots.sealed)
+      send(ledger, 1, '10:01:03.000', snapshots.sealed, { snapshot: null, deadline: '2026-12-15T10:04:00.000Z' })
+    }],
+    ['a new revision that is only a number', 'hid a new revision', ledger => {
+      send(ledger, 1, '10:01:00.000', snapshots.sealed)
+      send(ledger, 1, '10:01:03.000', { ...snapshots.sealed, revision: 13 }, { snapshot: null })
+    }],
     ['tracking that stops for an eliminated player', 'Tracking feedback', ledger => {
       send(ledger, 1, '10:01:00.000', snapshots.sealed, { tracking: 'good' })
       send(ledger, 1, '10:01:03.000', snapshots.sealed, { snapshot: null })

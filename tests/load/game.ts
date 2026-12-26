@@ -153,7 +153,7 @@ Promise<GameResult> {
         background.push(phone.stopSharing().then(async reply => {
           result.stopped = reply.ok
           await pause(6000)
-          phone.sharing = true
+          phone.shareAgain()
         }))
       }
       if (!reloadStarted && phase === 'active 1' && intoRound > firstRoundMs * 0.6) {

@@ -88,7 +88,7 @@ describe('a simulated phone', () => {
     const phone = connect(answer({ ok: true, serverNow: '2026-12-15T10:01:00.000Z', deadline: leaked.deadline,
       revision: 12, tracking: 'good', snapshot: leaked }))
     await phone.command('sync_v1', () => sync, 1).catch(() => {})
-    expect(phone.ledger!.violations).toEqual(['A reply did not match the schema'])
+    expect(phone.ledger!.violations).toContain('A reply before the reveal contained a sealed field')
   })
 
   it('reports overlapping heartbeats', () => {

@@ -127,6 +127,7 @@ export function createWire(world: World, phones: () => Iterable<Phone>, send: ty
     if (response.ok && phone) {
       const reply = phone.ledger?.observe({
         phone: phone.index, text, sentAt: world.clock.at(started), receivedAt: world.clock.at(ended),
+        withFix: name === 'sync_v1' && body.includes('"fix":{'),
       })
       if (reply?.ok) {
         world.clock.observe(started, ended, Date.parse(reply.serverNow))
@@ -282,8 +283,14 @@ export class Phone {
 
   async stopSharing() {
     this.sharing = false
+    this.ledger?.pause(this.index)
     this.monitor?.discardFixes()
     return this.command('stop_tracking_v1', () => ({ lobbyId: this.lobbyId }))
+  }
+
+  shareAgain() {
+    this.sharing = true
+    this.ledger?.resume(this.index)
   }
 
   /** Closes the page, opens it again and asks for the current game. */
