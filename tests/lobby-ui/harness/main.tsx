@@ -26,9 +26,15 @@ if (query.has('long')) {
   lobby.roster[1] = { ...lobby.roster[1]!, name: '<b>Maximiliana</b> 🌲🌲🌲' }
 }
 
+if (query.has('park')) {
+  const ring: [number, number][] = [[-0.002, -0.002], [0.002, -0.002], [0.002, 0.002], [-0.002, 0.002], [-0.002, -0.002]]
+  lobby.settings.parkOutline = { type: 'Polygon', coordinates: [ring] }
+}
+
 const server = createFakeServer(lobby)
-declare global { interface Window { server: typeof server } }
+declare global { interface Window { server: typeof server, releasePreview?: () => void } }
 window.server = server
+if (query.has('holdpreview')) window.releasePreview = server.hold('preview_zones_v1')
 
 const ports: GamePorts = {
   transport: server.transport,

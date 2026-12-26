@@ -9,7 +9,7 @@ import { preflight, selfSeat, startBlockers, type Waiting } from './lobbyModel'
 import { waitText } from './messages'
 import { SettingsEditor, usePreview } from './SettingsEditor'
 import { draftFrom, duration } from './settingsDraft'
-import { useLocationSession, type LocationSession } from './useLocationSession'
+import { useCentreRequest, useLocationSession, type LocationSession } from './useLocationSession'
 import { Alert, ConfirmButton, Screen, useNow } from './ui'
 import { ZoneMap, ZonePreview } from './ZonePreview'
 
@@ -90,11 +90,15 @@ interface RoomProps {
 
 function Room({ ports, origin, state, snapshot, controller, location }: RoomProps) {
   const [editing, setEditing] = useState<{ version: number, draft: ReturnType<typeof draftFrom> } | null>(null)
-  const [locating, setLocating] = useState(false)
   const now = useNow(state.cooldownUntil > 0)
   const preview = usePreview(ports)
   const self = selfSeat(snapshot)
   const leader = snapshot.leaderSeatId === snapshot.selfSeatId
+  const centre = useCentreRequest(location, fix => setEditing(value => value && {
+    ...value, draft: { ...value.draft, lat: fix.lat.toFixed(6), lng: fix.lng.toFixed(6) },
+  }))
+  // Handing over leadership closes the editor, so its request goes too.
+  useEffect(() => { if (!leader && centre.pending) centre.cancel() })
   const { settings } = snapshot
   const offline = state.connection !== 'online'
   const cooling = now < state.cooldownUntil
@@ -116,28 +120,25 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
   const shown = preview.for(settings)
 
   if (leader && editing) {
-    // "Use my location" shares this screen's watch.
-    if (locating && location.fix) {
-      const { lat, lng } = location.fix
-      setLocating(false)
-      setEditing({ ...editing, draft: { ...editing.draft, lat: lat.toFixed(6), lng: lng.toFixed(6) } })
-    }
     return <section aria-labelledby="lobby-edit">
       <h2 id="lobby-edit">Edit settings</h2>
       <p>Saving clears everyone’s readiness.</p>
-      <button type="button" onClick={() => setEditing(null)}>Discard changes</button>
+      <button type="button" onClick={() => { centre.cancel(); setEditing(null) }}>Discard changes</button>
       {stale && <div role="alert" className="lobby-alert">
         <p>The settings changed while you were editing. Load the latest before saving.</p>
-        <button type="button" onClick={() => setEditing({ version: snapshot.settingsVersion, draft: draftFrom(settings) })}>
-          Load latest settings</button>
+        <button type="button" onClick={() => {
+          centre.cancel()
+          setEditing({ version: snapshot.settingsVersion, draft: draftFrom(settings) })
+        }}>Load latest settings</button>
       </div>}
       <SettingsEditor ports={ports} draft={editing.draft} location={location}
         onChange={draft => setEditing({ ...editing, draft })}
-        locating={locating && location.active}
-        onUseLocation={() => { setLocating(true); location.enable() }}
+        locating={centre.pending}
+        onUseLocation={centre.start}
         confirmLabel={state.busy === 'settings' ? 'Saving…' : 'Save settings'}
         confirmDisabled={blocked || stale}
         onConfirm={next => {
+          centre.cancel()
           void controller.replaceSettings(next, editing.version).then(saved => { if (saved) setEditing(null) })
         }} />
     </section>

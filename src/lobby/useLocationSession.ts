@@ -63,3 +63,32 @@ export function useLocationSession(provider: LocationProvider, onFix?: (fix: Fix
   return { permission, active, fix, health, enable, stop }
 }
 export type LocationSession = ReturnType<typeof useLocationSession>
+
+/**
+ * One "use my location" request. It takes only a reading captured after the tap,
+ * and stops the watch again when the request was what started it.
+ */
+export function useCentreRequest(location: LocationSession, apply: (fix: Fix) => void) {
+  const [request, setRequest] = useState<{ since: number, owns: boolean } | null>(null)
+  useEffect(() => {
+    if (!request) return
+    // Stop sharing or a denial ends the request with the watch.
+    if (!location.active) setRequest(null)
+    else if (location.fix && Date.parse(location.fix.capturedAt) >= request.since) {
+      setRequest(null)
+      if (request.owns) location.stop()
+      apply(location.fix)
+    }
+  })
+  return {
+    pending: request !== null,
+    start() {
+      setRequest({ since: Date.now(), owns: !location.active })
+      if (!location.active) location.enable()
+    },
+    cancel() {
+      if (request?.owns) location.stop()
+      setRequest(null)
+    },
+  }
+}

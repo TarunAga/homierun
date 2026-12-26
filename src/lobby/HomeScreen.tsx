@@ -5,7 +5,7 @@ import { createLobby, screenPath, type Navigate } from './entry'
 import { createInviteStore } from './invite'
 import { SettingsEditor } from './SettingsEditor'
 import { defaultDraft } from './settingsDraft'
-import { useLocationSession } from './useLocationSession'
+import { useCentreRequest, useLocationSession } from './useLocationSession'
 import { Alert, Field, Screen } from './ui'
 
 export interface HomeScreenProps {
@@ -45,21 +45,13 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
   const invites = useMemo(() => createInviteStore(), [])
   const [name, setName] = useState('')
   const [draft, setDraft] = useState(defaultDraft)
-  const [locating, setLocating] = useState(false)
   const [problem, setProblem] = useState('')
   const [nameError, setNameError] = useState('')
   const [busy, setBusy] = useState(false)
+  const location = useLocationSession(ports.location)
   // One reading fills in the centre, then sharing stops.
-  const location = useLocationSession(ports.location, fix => {
-    setDraft(value => ({ ...value, lat: fix.lat.toFixed(6), lng: fix.lng.toFixed(6) }))
-    setLocating(false)
-    location.stop()
-  })
-
-  function useMyLocation() {
-    setLocating(true)
-    location.enable()
-  }
+  const centre = useCentreRequest(location, fix =>
+    setDraft(value => ({ ...value, lat: fix.lat.toFixed(6), lng: fix.lng.toFixed(6) })))
 
   async function confirm(settings: Settings) {
     const parsed = nameSchema.safeParse(name)
@@ -75,16 +67,15 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
     } else setProblem(result.message)
   }
 
-  const searching = locating && location.active
   return <Screen title="Create a lobby">
     <button type="button" onClick={onBack}>Back</button>
     <Field label="Your name" value={name} autoComplete="nickname" error={nameError || undefined}
       onChange={event => setName(event.target.value)} />
     <SettingsEditor ports={ports} draft={draft} onChange={setDraft} location={location}
-      onUseLocation={useMyLocation} locating={searching}
+      onUseLocation={centre.start} locating={centre.pending}
       confirmLabel={busy ? 'Creating…' : 'Create lobby'} confirmDisabled={busy}
       onConfirm={settings => { void confirm(settings) }} />
-    {location.active && <button type="button" onClick={() => { setLocating(false); location.stop() }}>
+    {location.active && <button type="button" onClick={location.stop}>
       Stop sharing</button>}
     <Alert>{problem}</Alert>
   </Screen>

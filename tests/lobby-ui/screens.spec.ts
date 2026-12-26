@@ -227,3 +227,96 @@ test('keyboard focus is visible and a removed player sees a neutral message', as
   await page.evaluate(() => { window.server.member = false })
   await expect(page.getByRole('heading', { name: 'Lobby unavailable' })).toBeVisible()
 })
+
+declare global {
+  interface Window {
+    gps: { watches: Map<number, PositionCallback>, emit(lat: number, lng: number): void }
+    release: () => void
+  }
+}
+
+/** A geolocation the test drives: readings arrive only when emitted, and live watches are countable. */
+async function manualGps(page: Page) {
+  await page.addInitScript(() => {
+    let next = 1
+    const watches = new Map<number, PositionCallback>()
+    window.gps = {
+      watches,
+      emit(latitude, longitude) {
+        for (const report of watches.values()) {
+          report({ timestamp: Date.now(), coords: { latitude, longitude, accuracy: 5 } } as GeolocationPosition)
+        }
+      },
+    }
+    Object.defineProperty(navigator, 'geolocation', { value: {
+      watchPosition(report: PositionCallback) { watches.set(next, report); return next++ },
+      clearWatch(id: number) { watches.delete(id) },
+      getCurrentPosition() {},
+    } })
+  })
+}
+const watching = (page: Page) => page.evaluate(() => window.gps.watches.size)
+const emit = (page: Page, lat: number, lng: number) =>
+  page.evaluate(([a, b]) => window.gps.emit(a!, b!), [lat, lng])
+
+test('a pending "use my location" never overwrites the centre later', async ({ page }) => {
+  await manualGps(page)
+  await page.goto(lobbyPath + '?as=leader&notready')
+  const edit = page.getByRole('button', { name: 'Edit settings' })
+  const use = page.getByRole('button', { name: 'Use my location as centre' })
+  const latitude = page.getByLabel('Centre latitude')
+
+  await edit.click()
+  await use.click()
+  expect(await watching(page)).toBe(1)
+  await page.getByRole('button', { name: 'Discard changes' }).click()
+  await expect.poll(() => watching(page)).toBe(0)
+
+  await edit.click()
+  await use.click()
+  await page.getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(use).toBeEnabled()
+
+  await use.click()
+  await page.getByRole('button', { name: 'Preview schedule and zones' }).click()
+  await page.getByRole('button', { name: 'Save settings' }).click()
+  await expect(edit).toBeVisible()
+  await expect.poll(() => watching(page)).toBe(0)
+
+  // A watch this button did not start keeps running, and an older reading is not used.
+  await page.getByRole('button', { name: 'Enable location' }).click()
+  await emit(page, 0.0005, 0.0005)
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+  await edit.click()
+  await use.click()
+  await expect(latitude).toHaveValue('0')
+  await page.waitForTimeout(20)
+  await emit(page, 0.001, 0.001)
+  await expect(latitude).toHaveValue('0.001000')
+  expect(await watching(page)).toBe(1)
+})
+
+for (const [how, query] of [['Stop sharing', ''], ['leave', ''], ['cancel', '?as=leader'], ['unmount', '']] as const) {
+  test(`the GPS watch really stops on ${how}`, async ({ page }) => {
+    await manualGps(page)
+    await page.goto(lobbyPath + query)
+    await page.getByRole('button', { name: 'Enable location' }).click()
+    expect(await watching(page)).toBe(1)
+    if (how === 'Stop sharing') await page.getByRole('button', { name: 'Stop sharing' }).click()
+    if (how === 'leave') {
+      await page.getByRole('button', { name: 'Leave lobby' }).click()
+      await page.getByRole('button', { name: 'Leave', exact: true }).click()
+    }
+    if (how === 'cancel') {
+      await page.getByRole('button', { name: 'Cancel lobby' }).click()
+      await page.getByRole('button', { name: 'Cancel the lobby' }).click()
+    }
+    if (how === 'unmount') {
+      await page.evaluate(() => {
+        history.pushState(null, '', '/')
+        dispatchEvent(new PopStateEvent('popstate'))
+      })
+    }
+    await expect.poll(() => watching(page)).toBe(0)
+  })
+}
