@@ -19,7 +19,7 @@ create temporary table before on commit drop as select pg_temp.lobby_state() as 
 select is(pg_temp.act(1, action, patch::jsonb), '{"ok":false,"code":"INVALID_INPUT"}', action || ' rejects ' || patch) from (values
   ('promote', '{}'), ('cancel', '{"action":null}'), ('cancel', '{"settings":{}}'), ('cancel', '{"actor":1}'),
   ('cancel', '{"settingsVersion":-1}'), ('cancel', '{"settingsVersion":1.5}'), ('cancel', '{"settingsVersion":1e400}'),
-  ('leave', '{"targetSeatId":"10000000-0000-4000-8000-000000000001"}'), ('transfer_leader', '{}'),
+  ('leave', '{"settingsVersion":"1"}'), ('leave', '{"settingsVersion":null}'), ('leave', '{"targetSeatId":"10000000-0000-4000-8000-000000000001"}'), ('transfer_leader', '{}'),
   ('remove_member', '{"targetSeatId":"x"}'), ('rotate_invite', '{}'),
   ('rotate_invite', '{"inviteToken":"abababababababababababababababab","joinCode":"bad"}'),
   ('replace_settings', '{}'), ('replace_settings', '{"settings":{}}')) t(action, patch);
@@ -34,7 +34,7 @@ select is(pg_temp.act(1, action, '{"targetSeatId":"10000000-0000-4000-8000-00000
   'STALE_VERSION', 'Refetch after ' || action || ' on an unknown seat') from unnest(array['remove_member', 'transfer_leader']) action;
 select is(pg_temp.act(1, action, patch || '{"settingsVersion":2}') ->> 'code', 'STALE_VERSION', action || ' needs the current version')
   from (values ('replace_settings', jsonb_build_object('settings', pg_temp.settings())), ('rotate_invite', pg_temp.invite(9)),
-  ('remove_member', jsonb_build_object('targetSeatId', pg_temp.seat(pg_temp.a(), 3))), ('cancel', '{}')) t(action, patch);
+  ('remove_member', jsonb_build_object('targetSeatId', pg_temp.seat(pg_temp.a(), 3)))) t(action, patch);
 select is(pg_temp.act(1, 'replace_settings', jsonb_build_object('settings', pg_temp.settings(
   '{"parkOutline":{"type":"Polygon","coordinates":[[[1,1],[1,1.01],[1.01,1.01],[1,1]]]}}'))),
   '{"ok":false,"code":"INVALID_INPUT"}', 'Well-formed settings with an unusable outline');
@@ -100,8 +100,8 @@ select is(pg_temp.code(pg_temp.act(1, 'transfer_leader', patch)), 'OK', 'The old
 select is(pg_temp.code(pg_temp.act(1, 'cancel')), 'FORBIDDEN', 'The old leader has no leader rights');
 select is(pg_temp.code(pg_temp.act(2, 'rotate_invite', pg_temp.invite(4))), 'OK', 'The new leader issues an invite');
 
--- Leave
-create temporary table leaving on commit drop as select jsonb_build_object('requestId', gen_random_uuid()) as patch;
+-- Leave. A browser that missed a settings change can still get out.
+create temporary table leaving on commit drop as select jsonb_build_object('requestId', gen_random_uuid(), 'settingsVersion', 1) as patch;
 select is(pg_temp.act(1, 'leave', patch) - 'serverNow', '{"ok":true,"deadline":null,"revision":null,"tracking":null,"snapshot":null}',
   'Leave with a bare receipt') from leaving;
 select is_empty('select * from game.members where guest_id = pg_temp.guest(1)', 'Delete the departed seat');
@@ -111,8 +111,8 @@ select is(pg_temp.code(pg_temp.act(1, 'leave')), 'NOT_MEMBER', 'A new leave comm
 select is(pg_temp.code(pg_temp.act(12, 'leave', patch)), 'NOT_MEMBER', 'Another guest cannot use that receipt') from leaving;
 select is(pg_temp.code(pg_temp.rpc(1, 'join_lobby_v1', pg_temp.join_input('Guest 1', 4))), 'OK', 'Leaving keeps the invite and frees the name');
 
--- Cancel
-create temporary table cancelling on commit drop as select jsonb_build_object('requestId', gen_random_uuid(), 'settingsVersion', 2) as patch;
+-- Cancel, also from an outdated page
+create temporary table cancelling on commit drop as select jsonb_build_object('requestId', gen_random_uuid(), 'settingsVersion', 1) as patch;
 create temporary table live on commit drop as select revision from game.lobbies where id = pg_temp.a();
 create temporary table closed on commit drop as select pg_temp.act(2, 'cancel', patch) as reply from cancelling;
 select ok((reply ->> 'ok')::boolean and reply #>> '{snapshot,phase}' = 'cancelled' and reply #>> '{snapshot,lobbyId}' = pg_temp.a()::text

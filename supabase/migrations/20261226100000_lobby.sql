@@ -590,7 +590,8 @@ begin
   -- The leader must transfer or cancel. Everything except leaving is theirs.
   if (action = 'leave') = (lobby.leader_seat_id = p_seat_id) then perform game.reject('FORBIDDEN'); end if;
   if lobby.status <> 'waiting' then perform game.reject('PHASE_CHANGED'); end if;
-  if (p_command ->> 'settingsVersion')::bigint <> lobby.settings_version
+  -- Closing or leaving does not depend on the settings, so never block it.
+  if action not in ('leave', 'cancel') and (p_command ->> 'settingsVersion')::bigint <> lobby.settings_version
     then perform game.reject('STALE_VERSION'); end if;
   if target = p_seat_id then perform game.reject('INVALID_INPUT'); end if;
   -- The leader's roster is out of date, so make the browser fetch it again.
