@@ -19,14 +19,20 @@ create function pg_temp.words() returns text language sql volatile return (selec
   game.tracking(clock_test.lobby(1), clock_test.seat(1, i), clock_timestamp()), ' ' order by i) from generate_series(1, 3) i);
 create temporary table before on commit drop as select pg_temp.words() as words, retention_test.views(1) as views;
 select is(words, 'good stale stale', 'Tracking before the purge') from before;
-select is(retention_test.pass('positions'), '1', 'Visit only the match with expired rows');
+create function pg_temp.purge() returns text language sql volatile
+  return (select string_agg(v, ' ' order by v) from regexp_split_to_table(retention_test.pass('positions'), ' ') v);
+select is(pg_temp.purge(), '1 2 3', 'Visit every match in a round, whatever it holds');
 select is((select string_agg(right(seat_id::text, 1), ' ') from game.latest_fixes), '1', 'Keep a position for 10 seconds, then drop it');
 select is((select string_agg(right(hider_seat_id::text, 1), ' ') from game.pair_evidence), '1', 'Drop expired catch evidence only');
 select is((select string_agg(right(seat_id::text, 1), ' ') from game.exit_evidence), '1', 'Drop expired exit evidence only');
 select ok(pg_temp.words() = words and retention_test.views(1) = views, 'No player can tell that the purge ran') from before;
-select is(retention_test.pass('positions'), '', 'Repeating it does nothing');
--- Each kind of row is enough to be visited.
+create temporary table kept on commit drop as select retention_test.dump() as rows;
+select is(pg_temp.purge(), '1 2 3', 'Repeat it');
+select is(retention_test.dump(), rows, 'Repeating it changes nothing') from kept;
+-- Outside a round each kind of leftover is enough to be visited.
+update game.matches set phase = 'intermission';
 delete from game.latest_fixes; delete from game.pair_evidence; delete from game.exit_evidence;
+select is(pg_temp.purge(), '', 'Nothing to visit during a break');
 select clock_test.add_evidence(k, 1) from generate_series(1, 3) k;
 update game.latest_fixes set captured_at = clock_timestamp() - interval '11 seconds' where seat_id = clock_test.seat(1, 1);
 update game.pair_evidence set expires_at = clock_timestamp() + interval '9 seconds';
@@ -34,8 +40,7 @@ update game.pair_evidence set expires_at = now() - interval '1 second' where hid
 update game.exit_evidence set expires_at = clock_timestamp() + interval '9 seconds';
 update game.exit_evidence set expires_at = now() - interval '1 second' where seat_id = clock_test.seat(3, 1);
 select is(clock_test.evidence(1) + clock_test.evidence(2) + clock_test.evidence(3), 21::bigint, 'Three positions, two pairs and two exits each');
-select is((select string_agg(v, ' ' order by v) from regexp_split_to_table(retention_test.pass('positions'), ' ') v), '1 2 3',
-  'Any expired kind is found');
+select is(pg_temp.purge(), '1 2 3', 'Any expired kind is found');
 select is(clock_test.evidence(1) + clock_test.evidence(2) + clock_test.evidence(3), 18::bigint, 'One row each');
 
 -- Fix IDs, retry receipts and throttles, on both sides and in batches.

@@ -107,8 +107,10 @@ begin
         where l.status = 'waiting' and l.status <> 'playing' and l.expires_at <= ts and l.id <> all (p_visited)
         order by l.expires_at limit 1 for update skip locked;
     when 'positions' then
+      -- Catch evidence exists only between opposing roles. Visit every match in
+      -- a round, so that being held up by the purge says nothing about them.
       select l.id into lobby_id from game.lobbies l
-        where l.id <> all (p_visited) and l.id in (select m.lobby_id from game.matches m where m.id in (
+        where l.id <> all (p_visited) and l.id in (select m.lobby_id from game.matches m where m.phase = 'active' or m.id in (
           select f.match_id from game.latest_fixes f where f.captured_at < ts - interval '10 seconds'
           union all select p.match_id from game.pair_evidence p where p.expires_at < ts
           union all select e.match_id from game.exit_evidence e where e.expires_at < ts))
