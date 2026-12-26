@@ -47,7 +47,7 @@ export class Player {
   }
 
   static async open(browser: Browser, name: string, path = '/') {
-    const context = await browser.newContext({ permissions: ['geolocation'] })
+    const context = await browser.newContext({ permissions: ['geolocation', 'screen-wake-lock'] })
     // Counts GPS watches from outside the app.
     await context.addInitScript(() => {
       const counts: Gps = window.gpsWatches = { live: 0, most: 0, started: 0 }
@@ -185,7 +185,9 @@ export function expectSealed(player: Player) {
   const replies = player.calls.map(call => ({ ...call, body: JSON.parse(call.reply || 'null') }))
   const round = replies.find(({ body }) => body?.snapshot?.phase === 'active')?.body.snapshot
   expect(round, `${player.name}: round one`).toMatchObject({ roundIndex: 1 })
-  const reveal = replies.findIndex(({ body }) => ['intermission', 'finished'].includes(body?.snapshot?.phase))
+  // A phone that was offline for the break first hears of the roles in round two.
+  const reveal = replies.findIndex(({ body }) => ['intermission', 'finished'].includes(body?.snapshot?.phase)
+    || body?.snapshot?.roundIndex > 1)
   expect(reveal, `${player.name}: reveal`).toBeGreaterThan(0)
   // Replies can be recorded slightly out of order, so go by the server's clock as well.
   const sealed = replies.filter(({ body }, index) =>
