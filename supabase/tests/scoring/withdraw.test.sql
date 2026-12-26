@@ -6,7 +6,7 @@ select no_plan();
 
 select clock_test.make_lobby(1, 3);
 select clock_test.make_lobby(2, 3);
-select clock_test.make_match(k, 4) from generate_series(3, 6) k;
+select clock_test.make_match(k, 4) from generate_series(3, 7) k;
 create function pg_temp.member(k integer, i integer) returns game.members language sql volatile
   return (select m from game.members m where m.seat_id = clock_test.seat(k, i));
 create function pg_temp.input(p_changes jsonb default '{}') returns jsonb language sql immutable
@@ -103,6 +103,16 @@ select is(scoring_test.rpc('resume_v1', clock_test.guest(5, 3), pg_temp.input() 
 update game.lobbies set expires_at = clock_timestamp() where id = clock_test.lobby(5);
 select is(scoring_test.rpc('resume_v1', clock_test.guest(5, 3), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(5)))) ->> 'code',
   'NOT_MEMBER', 'Expired results are gone');
+
+-- One request ID cannot name two lobbies, even for a member of both
+insert into game.members(lobby_id, seat_id, guest_id, nickname, participating)
+  values (clock_test.lobby(5), clock_test.seat(5, 9), clock_test.guest(7, 1), 'Also here', false);
+update game.lobbies set expires_at = clock_timestamp() + interval '1 hour' where id = clock_test.lobby(5);
+select is(scoring_test.rpc('stop_tracking_v1', clock_test.guest(7, 1), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(7)))) ->> 'ok',
+  'true', 'First use of the ID');
+select is(scoring_test.rpc('stop_tracking_v1', clock_test.guest(7, 1), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(5)))),
+  '{"ok":false,"code":"REQUEST_CONFLICT"}', 'Reuse for another lobby');
+select is((pg_temp.member(5, 9)).withdrawn_at, null, 'Changes nothing there');
 
 -- Failures
 create function pg_temp.break_reply() returns trigger language plpgsql as $$ begin raise 'secret detail'; end $$;
