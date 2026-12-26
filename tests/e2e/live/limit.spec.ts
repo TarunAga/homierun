@@ -75,7 +75,7 @@ test('the real limit of one match holds a second game back, and lets it start on
     expect(players.flatMap(player => player.errors)).toEqual([])
   } finally {
     if (first) outlive(first)
-    limitMatches(10)
+    limitMatches(100)
     await Promise.all(players.map(player => player.close()))
   }
 })
