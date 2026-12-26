@@ -114,5 +114,85 @@ begin
     'snapshot', case when p_known_revision is distinct from (view ->> 'revision')::bigint then view end);
 end $$;
 
+-- Judge the tail of a round from the last accepted receipt, or the whole round
+-- without one. Flags only ever turn on. A null seat is the combined tagger stream.
+create function game.close_coverage(p_match_id uuid, p_round_index integer, p_ended_at timestamptz)
+returns void language sql set search_path = ''
+begin atomic
+  update game.coverage c set insufficient = true
+  from game.rounds r
+  where c.match_id = p_match_id and not c.insufficient
+    and r.match_id = p_match_id and r.round_index = p_round_index
+    and (c.round_samples = 0 or c.last_qualified_at is null
+      or p_ended_at - greatest(c.last_qualified_at, r.starts_at) > interval '30 seconds');
+end;
+
+-- Forget positions, evidence and per-round counters at every phase change.
+-- Permanent coverage flags and the fix IDs needed for retries survive.
+create function game.clock_purge(p_match_id uuid) returns void
+language sql set search_path = ''
+begin atomic
+  delete from game.latest_fixes where match_id = p_match_id;
+  delete from game.pair_evidence where match_id = p_match_id;
+  delete from game.exit_evidence where match_id = p_match_id;
+  update game.coverage set last_qualified_at = null, round_samples = 0 where match_id = p_match_id;
+end;
+
+create function game.clock_hiders_left(p_match_id uuid) returns boolean
+language sql volatile set search_path = ''
+return exists (
+  select from game.assignments a where a.match_id = p_match_id and a.role = 'hider'
+    and not exists (select from game.outcomes o where o.match_id = a.match_id and o.seat_id = a.seat_id));
+
+-- Terminal cleanup shared by results and cancellation. Members keep read
+-- access to their results for 24 hours and may join another lobby at once.
+create function game.clock_release(p_lobby_id uuid, p_status text, p_at timestamptz) returns void
+language sql set search_path = ''
+begin atomic
+  update game.rounds set clipped_zone = null
+    where match_id = (select m.id from game.matches m where m.lobby_id = p_lobby_id)
+      and clipped_zone is not null;
+  update game.members set participating = false, ready_version = null, ready_fix_at = null
+    where lobby_id = p_lobby_id;
+  update game.lobbies set status = p_status, settings = null, invite_digest = null, code_digest = null,
+    expires_at = p_at + interval '24 hours' where id = p_lobby_id;
+end;
+
+-- Evaluate the result once. Coverage must already be closed up to p_at.
+create function game.clock_finish(p_match_id uuid, p_at timestamptz) returns void
+language plpgsql set search_path = '' as $$
+declare
+  result text;
+  why text;
+  lobby uuid;
+begin
+  insert into game.outcomes(match_id, seat_id, round_index, reason, decided_at)
+    select a.match_id, a.seat_id, m.round_index,
+      case when coalesce(c.insufficient, true) then 'unverified' else 'survived' end, p_at
+    from game.matches m
+    join game.assignments a on a.match_id = m.id and a.role = 'hider'
+    left join game.coverage c on c.match_id = a.match_id and c.seat_id = a.seat_id
+    where m.id = p_match_id
+      and not exists (select from game.outcomes o where o.match_id = a.match_id and o.seat_id = a.seat_id);
+
+  if exists (select from game.outcomes where match_id = p_match_id and reason = 'survived') then
+    -- Survival means little if nobody could have been caught.
+    if exists (select from game.coverage where match_id = p_match_id and seat_id is null and not insufficient)
+      then result := 'hiders';
+      else result := 'incomplete'; why := 'TAGGER_COVERAGE';
+    end if;
+  elsif exists (select from game.outcomes where match_id = p_match_id and reason = 'unverified') then
+    result := 'incomplete'; why := 'HIDER_COVERAGE';
+  else
+    result := 'taggers';
+  end if;
+
+  update game.matches set phase = 'finished', deadline = null, center = null, park_outline = null,
+    winner = result, terminal_reason = why, revealed_at = coalesce(revealed_at, p_at)
+    where id = p_match_id returning lobby_id into lobby;
+  perform game.clock_purge(p_match_id);
+  perform game.clock_release(lobby, 'finished', p_at);
+end $$;
+
 set role postgres;
 revoke create on schema game, api from homierun_engine;
