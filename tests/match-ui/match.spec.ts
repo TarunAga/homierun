@@ -409,6 +409,24 @@ test('shows an unavailable game and stops sharing', async ({ page }) => {
   await page.evaluate(() => window.harness.error('NOT_MEMBER'))
   await expect(page.getByRole('heading', { name: 'This game is no longer available' })).toBeVisible()
   expect(await counts(page)).toMatchObject({ watches: 0 })
+  await expect(page.getByRole('button', { name: 'Check for results again' })).toHaveCount(0)
+})
+
+test('checks for results again after the connection drops during the lookup', async ({ page }) => {
+  await open(page)
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+  await page.evaluate(() => { window.harness.error('NOT_MEMBER'); window.harness.resultsOffline(true) })
+  await expect(page.getByRole('heading', { name: 'This game is no longer available' })).toBeFocused()
+  const retry = page.getByRole('button', { name: 'Check for results again' })
+  await retry.click()
+  await expect(retry).toBeVisible()
+  await page.evaluate(() => {
+    window.harness.set('finished')
+    window.harness.resultsOffline(false)
+    window.harness.error(null)
+  })
+  await retry.click()
+  await expect(page.getByRole('heading', { name: 'Hiders win' })).toBeFocused()
 })
 
 test('lays out on a desktop width', async ({ page }, info) => {

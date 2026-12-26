@@ -37,12 +37,14 @@ const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, watchesClear
 const cues: string[] = []
 let online = true
 let errorCode: 'NOT_MEMBER' | null = null
+let resultsOnline = true
 
 const fixtures = fixtureTransport(() => current, () => nowMs())
 const transport: Transport = {
   async ensureSession() {},
   async call(name, request, signal) {
     if (!online) throw new Error('offline')
+    if (name === 'resume_v1' && !resultsOnline) throw new Error('offline')
     if (errorCode) return { ok: false, code: errorCode }
     if (name === 'stop_tracking_v1') {
       counts.stops++
@@ -140,6 +142,7 @@ const harness = {
   advance(ms: number) { advanced += ms },
   offline(value: boolean) { online = !value },
   error(code: typeof errorCode) { errorCode = code },
+  resultsOffline(value: boolean) { resultsOnline = !value },
   lockMode(mode: string) { lockMode = mode },
   settleLock() { settleLock() },
   async revokeLock() { await Promise.all([...sentinels].map(sentinel => sentinel.release())) },

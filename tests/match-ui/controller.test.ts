@@ -624,6 +624,35 @@ describe('a slow sound request', () => {
 })
 
 describe('unavailable games', () => {
+  it('lets the player check for results again after the lookup fails, and respects a retry delay', async () => {
+    const app = await live()
+    app.call.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: false, code: 'RATE_LIMITED', retryAfterMs: 5_000 })
+      .mockResolvedValueOnce(reply(snapshots.finished, null))
+    app.loop.options!.onReply({ ok: false, code: 'NOT_MEMBER' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(app.controller.getState()).toMatchObject({ connection: 'gone', results: 'failed' })
+    app.controller.retryResults()
+    app.controller.retryResults()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(app.call).toHaveBeenCalledTimes(2)
+    expect(app.controller.getState().results).toBe('failed')
+    app.controller.retryResults()
+    expect(app.controller.getState().results).toBe('checking')
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(app.call).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(app.controller.getState()).toMatchObject({ connection: 'ok', snapshot: { phase: 'finished' } })
+  })
+
+  it('offers no retry once the server says there is nothing to show', async () => {
+    const app = await live()
+    app.call.mockResolvedValueOnce({ ok: false, code: 'NOT_MEMBER' })
+    app.loop.options!.onReply({ ok: false, code: 'NOT_MEMBER' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(app.controller.getState()).toMatchObject({ connection: 'gone', results: 'none' })
+  })
+
   it('stops sharing when membership is gone and shows readable finished results', async () => {
     const app = await live()
     app.call.mockResolvedValueOnce(reply(snapshots.finished, null))

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { MapView } from '../contracts'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import {
@@ -66,14 +66,19 @@ function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
   </section>
 }
 
-function Ended({ snapshot, onHome }: { snapshot: Exclude<MatchState['snapshot'], null>, onHome: () => void }) {
+/** Takes focus when it replaces a live screen whose controls are gone. */
+function FocusedHeading({ children }: { children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [])
+  return <h1 ref={heading} tabIndex={-1}>{children}</h1>
+}
+
+function Ended({ snapshot, onHome }: { snapshot: Exclude<MatchState['snapshot'], null>, onHome: () => void }) {
   const result = snapshot.phase === 'finished' ? resultText(snapshot.result) : null
   const self = snapshot.phase === 'finished'
     ? snapshot.roster.find(member => member.seatId === snapshot.selfSeatId) : undefined
   return <>
-    <h1 ref={heading} tabIndex={-1}>{result ? result.title : 'Match cancelled'}</h1>
+    <FocusedHeading>{result ? result.title : 'Match cancelled'}</FocusedHeading>
     <p>{result ? result.detail : 'No winner was decided.'}</p>
     {self && <p className="match__card">
       {self.role === 'tagger' ? 'You were a tagger.' : `Your result: ${outcomeText[self.outcome]}`}
@@ -280,8 +285,15 @@ function Connected({
   return <>
     <p className="match__sr" aria-live="polite" aria-atomic="true">{state.announcement}</p>
     {gone && (!snapshot || isLive(snapshot)) ? <main className="match">
-      <h1>This game is no longer available</h1>
+      <FocusedHeading>This game is no longer available</FocusedHeading>
       <p>It may have expired, or you are no longer in it. Location sharing has stopped.</p>
+      {state.results !== 'none' && <div className="match__card">
+        <p role="status">{state.results === 'checking' ? 'Checking for finished results…'
+          : 'Couldn’t check for finished results.'}</p>
+        <button type="button" aria-disabled={state.results === 'checking'} onClick={controller.retryResults}>
+          Check for results again
+        </button>
+      </div>}
       <button type="button" className="match__primary" onClick={onHome}>Back to home</button>
     </main> : !snapshot ? <main className="match">
       <h1>Connecting</h1>

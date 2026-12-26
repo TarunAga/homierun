@@ -22,6 +22,8 @@ type Permission = Awaited<ReturnType<MatchPorts['location']['permission']>>
 export interface MatchState {
   snapshot: Snapshot | null
   connection: 'connecting' | 'ok' | 'lost' | 'gone'
+  /** After 'gone': the lookup for finished results. 'failed' means it can be tried again. */
+  results: 'none' | 'checking' | 'failed'
   /** Null means the countdown needs a fresh server reply: show "Syncing". */
   secondsLeft: number | null
   health: TrackingHealth
@@ -107,7 +109,7 @@ export function createMatchController({
   }
 
   let state: MatchState = {
-    snapshot: null, connection: 'connecting', secondsLeft: null, health: 'off', position: null,
+    snapshot: null, connection: 'connecting', results: 'none', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', sound: 'off', vibration: false, announcement: '', awaySeconds: null,
     reveal: false,
@@ -131,6 +133,7 @@ export function createMatchController({
   let hiddenAt: number | null = null
   // Changes whenever sound is switched, so a slow answer to an older tap can be ignored.
   let soundRequest = 0
+  let resultsNotBefore = 0
   let revealShown = false
   let revealSeen = read(revealKey)
   let lastKey: string | null = null
@@ -343,17 +346,29 @@ export function createMatchController({
 
   // The sync loop ends when membership is gone. Finished results may still be readable.
   async function recover() {
+    if (state.results === 'checking') return
     stale = true
-    update({ connection: 'gone' })
+    update({ connection: 'gone', results: 'checking' })
     silence()
     reconcile()
+    const wait = resultsNotBefore - performance.now()
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+    if (destroyed) return
     try {
       const reply = await ports.transport.call('resume_v1', { input: { lobbyId, requestId: createId() } })
-      if (destroyed || !reply.ok || !reply.snapshot || isLive(reply.snapshot)) return
-      update({ connection: 'ok' })
-      accept(reply.snapshot)
-      reconcile()
-    } catch { /* keep the unavailable message */ }
+      if (destroyed) return
+      if (reply.ok && reply.snapshot && !isLive(reply.snapshot)) {
+        update({ connection: 'ok', results: 'none' })
+        accept(reply.snapshot)
+        reconcile()
+        return
+      }
+      const limited = !reply.ok && reply.code === 'RATE_LIMITED'
+      if (limited) resultsNotBefore = performance.now() + (reply.retryAfterMs ?? 0)
+      update({ results: limited ? 'failed' : 'none' })
+    } catch {
+      update({ results: 'failed' })
+    }
   }
 
   /** Ends sharing on this screen at once. */
@@ -474,6 +489,7 @@ export function createMatchController({
     },
     retryWakeLock() { wake?.retry() },
     retryConnection() { void watch?.refresh() },
+    retryResults() { void recover() },
     async setSound(on: boolean) {
       const request = ++soundRequest
       if (!on) {
