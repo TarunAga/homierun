@@ -20,6 +20,7 @@ select clock_test.make_match(12, 3);
 select clock_test.make_lobby(13, 3);
 select clock_test.make_lobby(14, 3);
 select clock_test.make_lobby(15, 3);
+select clock_test.make_lobby(16, 3);
 
 create function pg_temp.go(k integer, p_request integer default 1, p_changes jsonb default '{}', i integer default 1)
 returns jsonb language sql return clock_test.start(clock_test.guest(k, i), clock_test.command(k, p_request, p_changes));
@@ -134,6 +135,13 @@ select is(clock_test.phase(12), 'finished 5', 'Its elapsed deadlines were applie
 select pg_temp.go(14, i, '{"expectedRevision":0}') from generate_series(1, 20) i;
 select ok(r ->> 'code' = 'RATE_LIMITED' and (r ->> 'retryAfterMs')::integer between 1 and 60000, 'Throttle with a delay')
   from pg_temp.go(14, 21) r;
+
+-- A missing engine grant is our fault. Only require_guest may answer FORBIDDEN.
+revoke select on game.rounds from homierun_engine;
+select throws_ok('select pg_temp.go(16)', 'PT500', 'UNAVAILABLE', 'A missing privilege is not a player error');
+grant select on game.rounds to homierun_engine;
+select ok(pg_temp.untouched(16), 'Nothing was kept from the failed start');
+select pg_temp.fails(clock_test.start(gen_random_uuid(), clock_test.command(16, 1)), 'FORBIDDEN', 'An unknown account still is');
 
 -- Failures inside other packets' helpers stay private and leave no claim.
 create or replace function game.zone_schedule(p_settings jsonb) returns table(round_index integer, radius_m numeric,

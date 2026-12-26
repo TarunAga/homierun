@@ -391,8 +391,10 @@ begin
   -- A replay lands here too and reads whatever the match has become.
   return game.reply(lobby, caller.seat_id, caller.locked_at);
 exception
-  when insufficient_privilege then return game.failure('FORBIDDEN');
   when others then
+    -- require_guest refuses unknown and deleted accounts with this message. Any
+    -- other missing privilege is a fault in the deployment.
+    if sqlstate = '42501' and sqlerrm = 'FORBIDDEN' then return game.failure('FORBIDDEN'); end if;
     -- The browser retries a 5xx. Neither it nor the log sees row contents.
     raise log 'start_match_v1 failed with SQLSTATE %', sqlstate;
     raise exception using errcode = 'PT500', message = 'UNAVAILABLE';
