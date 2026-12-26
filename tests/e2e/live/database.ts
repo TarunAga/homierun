@@ -58,6 +58,15 @@ export function deal(lobbyId: string, taggers: string[]) {
   if (dealt.filter(([role]) => role === 'tagger').length !== taggers.length) throw new Error('Could not deal the roles.')
 }
 
+/** Puts this power into a hider's closed mystery box, which otherwise is a coin toss. */
+export function fillBox(lobbyId: string, name: string, power: 'shield' | 'danger') {
+  if (!/^\w+$/.test(name)) throw new Error('Expected a plain name.')
+  const filled = query(`update game.boxes b set power = '${power}' from game.matches g, game.members m
+    where g.lobby_id = '${safe(lobbyId)}' and g.revealed_at is null and b.match_id = g.id and m.lobby_id = g.lobby_id
+      and m.seat_id = b.seat_id and m.nickname = '${name}' and b.power <> 'sonar' returning 1`)
+  if (filled.length !== 1) throw new Error('This player holds no box.')
+}
+
 /** Moves the whole schedule so that the next deadline is this many seconds away. Negative is in the past. */
 export function moveDeadline(lobbyId: string, seconds: number) {
   return query(`begin;

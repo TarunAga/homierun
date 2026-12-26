@@ -142,10 +142,15 @@ export class Player {
   }
 }
 
-export interface Rules { rounds: number[], radiusM?: number }
+export interface Rules {
+  rounds: number[]
+  radiusM?: number
+  /** Mystery boxes, in metres north of the centre. */
+  boxes?: number[]
+}
 
 /** Creates a lobby with the shortest legal timings, through the real form. */
-export async function createLobby(leader: Player, { rounds, radiusM = 100 }: Rules) {
+export async function createLobby(leader: Player, { rounds, radiusM = 100, boxes = [] }: Rules) {
   const { page } = leader
   await leader.button('Create a lobby').click()
   await page.getByLabel('Your name').fill(leader.name)
@@ -157,6 +162,10 @@ export async function createLobby(leader: Player, { rounds, radiusM = 100 }: Rul
   await page.getByLabel('Head start (seconds)').fill('15')
   for (let round = 5; round > rounds.length; round--) await leader.button(`Remove round ${round}`).click()
   for (const [i, seconds] of rounds.entries()) await page.getByLabel(`Round ${i + 1} (seconds)`, { exact: true }).fill(String(seconds))
+  if (boxes.length) {
+    await leader.button('Place mystery boxes').click()
+    await page.getByLabel(/^Boxes, one/).fill(boxes.map(north => `${(north / metresPerDegree.lat).toFixed(6)}, 0`).join('\n'))
+  }
   await leader.button('Preview schedule and zones').click()
   await expect(page.getByText('Total time')).toBeVisible()
   await leader.shot('create')
@@ -196,7 +205,11 @@ export function expectSealed(player: Player) {
   // Most heartbeats bring no snapshot. Their fields must be the same for everyone.
   const heartbeats = sealed.filter(({ name, body }) => name === 'sync_v1' && body?.ok && body.snapshot === null)
   expect(heartbeats.length, `${player.name}: heartbeats without a snapshot`).toBeGreaterThan(0)
-  for (const { body } of heartbeats) expect(Object.keys(body).sort()).toEqual(envelope)
+  for (const { body } of heartbeats) expect(Object.keys(body).filter(key => key !== 'boxes').sort()).toEqual(envelope)
+  // Whether a box is held is all that a phone may hear about it, and only in a game that has boxes.
+  const boxes = sealed.filter(({ body }) => body?.boxes).map(({ body }) => JSON.stringify(body.boxes))
+  const allowed = round.settings.mysteryBoxes ? ['none', 'held'].map(state => JSON.stringify({ own: { state } })) : []
+  expect(boxes.filter(entry => !allowed.includes(entry)), `${player.name}: sealed boxes`).toEqual([])
 }
 
 /** Seconds on the match clock, or 0 while it is syncing. */
