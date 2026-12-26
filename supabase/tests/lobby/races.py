@@ -206,31 +206,53 @@ def request(path, key, body, token=None):
 
 
 def check_rest():
+    """Commit every operation through PostgREST with real guest sessions, so
+    deferred constraints run as they will in production."""
     config = json.loads(subprocess.check_output([*CLI, "status", "-o", "json"], text=True, stderr=subprocess.DEVNULL))
     expect(config.get("API_URL") == BASE, "Run against the isolated local stack only")
     key = config.get("PUBLISHABLE_KEY") or config["ANON_KEY"]
     tokens = []
-    for _ in range(2):
+    for _ in range(3):
         status, data = request("/auth/v1/signup", key, {})
         expect(status == 200 and data["user"]["is_anonymous"], "Local anonymous signup failed")
         guests.append(uuid.UUID(data["user"]["id"]))
         tokens.append(data["access_token"])
+
+    def rpc(who, name, wanted="OK", /, **fields):
+        status, reply = request("/rest/v1/rpc/" + name, key,
+                                {"input": {"requestId": str(uuid.uuid4()), **fields}}, tokens[who])
+        expect(status == 200 and reply.get("code", "OK") == wanted, f"{name} over REST gave {status} {reply.get('code')}")
+        return reply
+
     material = invite()
-    create = {"input": {"requestId": str(uuid.uuid4()), "name": "Aster", "settings": SETTINGS, **material}}
-    rpc = "/rest/v1/rpc/"
-    status, error = request(rpc + "create_lobby_v1", key, create)
+    create = {"name": "Aster", "settings": SETTINGS, **material}
+    status, error = request("/rest/v1/rpc/create_lobby_v1", key, {"input": create})
     expect(status == 401 and error["code"] == "42501", "A logged-out caller reached create_lobby_v1")
-    status, created = request(rpc + "create_lobby_v1", key, create, tokens[0])
-    expect(status == 200 and created["ok"], "Could not create over REST")
-    lobby_id = created["snapshot"]["lobbyId"]
-    outsider = {"input": {"requestId": str(uuid.uuid4()), "lobbyId": lobby_id, "settingsVersion": 1, "action": "cancel"}}
-    status, reply = request(rpc + "manage_lobby_v1", key, outsider, tokens[1])
-    expect(status == 200 and reply == {"ok": False, "code": "NOT_MEMBER"}, "An outsider managed the lobby")
-    status, reply = request(rpc + "join_lobby_v1", key, {"input": {
-        "requestId": str(uuid.uuid4()), "name": "Birch", "joinCode": material["joinCode"]}}, tokens[1])
-    expect(status == 200 and reply["snapshot"]["lobbyId"] == lobby_id, "Could not join over REST")
-    status, _ = request(rpc + "run_command", key, {"p_operation": "create_lobby_v1", "p_input": {}}, tokens[0])
+    status, _ = request("/rest/v1/rpc/run_command", key, {"p_operation": "create_lobby_v1", "p_input": {}}, tokens[0])
     expect(status == 404, "A private function was exposed")
+    status, _ = request("/rest/v1/rpc/create_lobby_v1", key, {"input": create, "actor": str(guests[0])}, tokens[0])
+    expect(status == 404, "An argument beside input was accepted")
+
+    created = rpc(0, "create_lobby_v1", **create)["snapshot"]
+    common = {"lobbyId": created["lobbyId"], "settingsVersion": 1}
+
+    def manage(who, action, wanted="OK", /, **fields):
+        return rpc(who, "manage_lobby_v1", wanted, action=action, **{**common, **fields})
+
+    manage(1, "cancel", "NOT_MEMBER")
+    seat = rpc(1, "join_lobby_v1", name="Birch", joinCode=material["joinCode"])["snapshot"]["selfSeatId"]
+    other = rpc(2, "join_lobby_v1", name="Cedar", inviteToken=material["inviteToken"])["snapshot"]["selfSeatId"]
+    manage(0, "remove_member", targetSeatId=other)
+    manage(2, "leave", "NOT_MEMBER")
+    manage(0, "transfer_leader", targetSeatId=seat)
+    manage(0, "leave")
+    manage(1, "replace_settings", settings={**SETTINGS, "catchM": 30})
+    common["settingsVersion"] = 2
+    rpc(1, "set_ready_v1", ready=False, **common)
+    manage(1, "cancel")
+    material = invite()
+    rpc(1, "create_lobby_v1", name="Birch", settings=SETTINGS, **material)
+    rpc(0, "preview_zones_v1", settings=SETTINGS)
 
 
 def main():

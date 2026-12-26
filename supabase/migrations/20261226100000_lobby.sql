@@ -448,18 +448,9 @@ begin atomic
     where id = p_lobby_id and status = 'waiting';
 end;
 
--- W06 purges the lobby. Make sure waiting players see a new revision.
-create function game.close_lobby(p_lobby_id uuid, p_now timestamptz, p_reason text) returns void
-language plpgsql set search_path = '' as $$
-declare before bigint;
-begin
-  select revision into before from game.lobbies where id = p_lobby_id;
-  perform game.cancel(p_lobby_id, p_now, p_reason);
-  update game.lobbies set revision = revision + 1 where id = p_lobby_id and revision = before;
-end $$;
-
 -- Apply transitions that are already due on a locked lobby. Callers run this
--- outside their mutation so it commits even when they return an error.
+-- outside their mutation so it commits even when they return an error. W06's
+-- advance and cancel each publish a new revision themselves.
 create function game.settle_due(p_lobby_id uuid, p_now timestamptz) returns void
 language plpgsql set search_path = '' as $$
 declare lobby game.lobbies;
@@ -468,7 +459,7 @@ begin
   if lobby.status = 'playing' then
     perform game.advance(p_lobby_id, p_now);
   elsif lobby.status = 'waiting' and lobby.expires_at <= p_now then
-    perform game.close_lobby(p_lobby_id, p_now, 'EXPIRED');
+    perform game.cancel(p_lobby_id, p_now, 'EXPIRED');
   end if;
 end $$;
 
@@ -593,7 +584,7 @@ begin
     when 'leave' then
       delete from game.members where lobby_id = lobby.id and seat_id = p_seat_id;
     when 'cancel' then
-      perform game.close_lobby(lobby.id, p_now, 'LEADER_CANCELLED');
+      perform game.cancel(lobby.id, p_now, 'LEADER_CANCELLED');
   end case;
   perform game.bind_request('manage_lobby_v1', p_command, lobby.id);
   -- Invites are not part of a snapshot. No effect once cancelled.

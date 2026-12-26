@@ -27,7 +27,7 @@ begin
     create function game.cancel(p_lobby_id uuid, p_now timestamptz, p_reason text) returns void language sql
     begin atomic
       update game.lobbies set status = 'cancelled', settings = null, invite_digest = null, code_digest = null,
-        expires_at = p_now + interval '1 hour' where id = p_lobby_id;
+        revision = revision + 1, expires_at = p_now + interval '1 hour' where id = p_lobby_id;
       update game.members set participating = false, ready_version = null, ready_fix_at = null
         where lobby_id = p_lobby_id;
     end $stub$;
