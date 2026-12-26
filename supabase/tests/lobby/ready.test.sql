@@ -24,6 +24,15 @@ select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'NOT_READY', 'Not re
   (pg_temp.fix('{"accuracyM":12.6}'), 'accuracy above half the catch distance'),
   (pg_temp.fix('{"lng":0.00175}'), 'a circle of uncertainty across the edge'),
   (pg_temp.fix('{"lat":1}'), 'a position outside')) t(fix, label);
+-- Exact limits against a fixed clock. A 40 m catch would allow 20 m by itself.
+create temporary table limits on commit drop as select '2026-12-26T10:00:00Z'::timestamptz as at,
+  game.normalize_settings(pg_temp.settings('{"catchM":40}')) as settings;
+select is(game.preflight_passes(settings, jsonb_build_object('lat', 0, 'lng', 0, 'accuracyM', accuracy, 'capturedAt', at - age), at),
+  wanted, label) from limits cross join (values
+  (15, interval '1 second', true, 'Accept 15 m accuracy'), (15.1, '1 second', false, 'Cap accuracy at 15 m'),
+  (6, '10 seconds', true, 'Accept a reading exactly 10 s old'), (6, '10.001 seconds', false, 'Refuse one a millisecond older'),
+  (6, '-2 seconds', true, 'Accept a reading exactly 2 s ahead'), (6, '-2.001 seconds', false, 'Refuse one a millisecond further ahead'))
+  t(accuracy, age, wanted, label);
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix(), '{"settingsVersion":2}')), 'STALE_VERSION', 'Ready for these settings only');
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 9, pg_temp.fix())), 'NOT_MEMBER', 'Members only');
 select is(pg_temp.lobby_state(), state, 'Rejected preflights change nothing') from before;

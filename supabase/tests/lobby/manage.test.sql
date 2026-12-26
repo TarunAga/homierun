@@ -120,7 +120,17 @@ set constraints all deferred;
 delete from game.lobbies where id = pg_temp.a();
 select is(pg_temp.act(2, 'cancel', patch) ->> 'ok', 'true', 'The receipt outlives the lobby') from cancelling;
 
--- Expiry and play
+-- Expiry and play. Thirty idle minutes close a lobby that is younger than two hours.
+create temporary table idle on commit drop as select pg_temp.lobby(14, 27, 28) as id;
+create function pg_temp.pass(p_time interval) returns void language sql as $$
+  update game.lobbies set created_at = created_at - p_time, last_active_at = last_active_at - p_time,
+    expires_at = expires_at - p_time where id = (select id from idle) $$;
+select pg_temp.pass('29 minutes');
+select is(pg_temp.code(pg_temp.manage(id, 27, 'rotate_invite', pg_temp.invite(15))), 'OK', 'Still open after 29 idle minutes') from idle;
+select is(l.expires_at, l.last_active_at + interval '30 minutes', 'Activity allows another 30 minutes') from game.lobbies l join idle using (id);
+select pg_temp.pass('30 minutes');
+select is(pg_temp.code(pg_temp.manage(id, 27, 'rotate_invite', pg_temp.invite(16))), 'PHASE_CHANGED', 'Closed after 30 idle minutes') from idle;
+select is(l.status, 'cancelled', 'The idle lobby is cancelled') from game.lobbies l join idle using (id);
 create temporary table b on commit drop as select pg_temp.lobby(8, 20, 21, 22) as id;
 update game.lobbies l set created_at = clock_timestamp() - interval '119 minutes' from b where l.id = b.id;
 select is(pg_temp.code(pg_temp.manage(id, 20, 'rotate_invite', pg_temp.invite(9))), 'OK', 'Activity extends the lobby') from b;
@@ -139,6 +149,13 @@ select is(pg_temp.code(pg_temp.manage(id, 24, 'leave')), 'PHASE_CHANGED', 'No le
 select is(pg_temp.code(pg_temp.rpc(26, 'join_lobby_v1', pg_temp.join_input('Guest 24', 11))), 'INVITE_UNAVAILABLE',
   'A new guest cannot claim a name after start');
 select is(pg_temp.code(pg_temp.rpc(24, 'create_lobby_v1', pg_temp.create_input('Juniper', 13))), 'FORBIDDEN', 'No second lobby during play');
+-- A rejected command still commits the transition that was due.
+create temporary table late on commit drop as select pg_temp.lobby(17, 30, 31, 32) as id;
+select pg_temp.start(id, '40 seconds') from late;
+select is(pg_temp.code(pg_temp.manage(id, 30, 'replace_settings', jsonb_build_object('settings', pg_temp.settings()))),
+  'PHASE_CHANGED', 'Reject a command after the dispersal deadline') from late;
+select ok(m.phase = 'active' and m.round_index = 1 and m.deadline = r.ends_at, 'The due round starts despite the rejection')
+  from late join game.matches m on m.lobby_id = late.id join game.rounds r on r.match_id = m.id and r.round_index = 1;
 set constraints all immediate;
 select * from finish();
 rollback;

@@ -79,6 +79,7 @@ cross join lateral (values
   (pg_temp.park(at, -100, -100, 100, -100, 100, 100, 0, -100, -100, 100), '{}', 'a ring touching its own edge'),
   (pg_temp.park(at, -100, 0, 0, 0, 100, 0), '{}', 'a line'),
   (pg_temp.park(at, 10, -100, 300, -100, 300, 100, 10, 100), '{}', 'a centre outside'),
+  (pg_temp.park(at, 100, -200, 400, -200, 400, 200, 100, 200), '{"roundSeconds":[60]}', 'a centre 100 m outside'),
   (pg_temp.park(at, 0, -100, 300, -100, 300, 100, 0, 100), '{}', 'a centre on the edge'),
   (pg_temp.park(at, -60, -60, 400, -60, 400, 160, 0, 160, 0, 120, 360, 120, 360, 60, -60, 60), '{"roundSeconds":[60]}',
     'an intersection in two pieces'),

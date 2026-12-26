@@ -131,6 +131,13 @@ select is(pg_temp.rpc(22, 'join_lobby_v1', pg_temp.join_input('Late', 1)), '{"ok
 select ok((pg_temp.rpc(21, 'join_lobby_v1', pg_temp.join_input('Again', 1)) ->> 'ok')::boolean, 'A full lobby lets its members back in');
 select is((select count(*) from game.members where lobby_id = id), 20::bigint, 'Exactly 20 seats') from lobby;
 
+-- The invite was valid when it was looked up, then rotated before the lock.
+update game.lobbies set invite_digest = '\x01', code_digest = '\x02' from lobby where lobbies.id = lobby.id;
+do $$ begin perform set_config('request.jwt.claims', jsonb_build_object('sub', pg_temp.guest(23), 'is_anonymous', true)::text, true); end $$;
+select throws_ok(format('select game.join_lobby(%L, %L, clock_timestamp())', input, id), 'HR001', 'INVITE_UNAVAILABLE',
+  'Check the ' || label || ' again under the lock') from lobby cross join (values
+  (pg_temp.join_input('Elm', 1), 'token'), (pg_temp.join_by_code('Elm', 1), 'code')) t(input, label);
+
 -- Unknown, expired and closed invites are indistinguishable.
 update game.lobbies set expires_at = clock_timestamp() - interval '1 second' where leader_seat_id =
   (select seat_id from game.members where guest_id = pg_temp.guest(2));

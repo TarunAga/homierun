@@ -21,7 +21,13 @@ begin
   end if;
   if to_regprocedure('game.advance(uuid,timestamptz)') is null then execute $stub$
     create function game.advance(p_lobby_id uuid, p_now timestamptz) returns boolean language sql
-    return false $stub$;
+    begin atomic -- Only the first boundary
+      update game.lobbies l set revision = revision + 1 from game.matches m
+        where l.id = p_lobby_id and m.lobby_id = l.id and m.deadline <= p_now;
+      with due as (update game.matches m set phase = 'active', round_index = 1, deadline = r.ends_at from game.rounds r
+        where m.lobby_id = p_lobby_id and m.deadline <= p_now and r.match_id = m.id and r.round_index = 1 returning 1)
+      select exists (select from due);
+    end $stub$;
   end if;
   if to_regprocedure('game.cancel(uuid,timestamptz,text)') is null then execute $stub$
     create function game.cancel(p_lobby_id uuid, p_now timestamptz, p_reason text) returns void language sql
@@ -94,11 +100,11 @@ returns jsonb language sql as $$
   select pg_temp.rpc(p_guest, 'manage_lobby_v1', jsonb_build_object('requestId', gen_random_uuid(), 'lobbyId', p_lobby,
     'settingsVersion', coalesce((select settings_version from game.lobbies where id = p_lobby), 1), 'action', p_action) || p_patch) $$;
 
--- Move a lobby into play with a schedule that starts now.
-create function pg_temp.start(p_lobby uuid) returns void language plpgsql as $$
+-- Move a lobby into play with a schedule that starts now, or p_age ago.
+create function pg_temp.start(p_lobby uuid, p_age interval default '0 seconds') returns void language plpgsql as $$
 declare
   match_id constant uuid := gen_random_uuid();
-  ts constant timestamptz := clock_timestamp();
+  ts constant timestamptz := clock_timestamp() - p_age;
 begin
   update game.lobbies set status = 'playing', invite_digest = null, code_digest = null where id = p_lobby;
   insert into game.matches(id, lobby_id, ruleset_version, center, anchor_at, phase, deadline)
