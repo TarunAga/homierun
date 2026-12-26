@@ -49,7 +49,7 @@ function Lobby({ ports, lobbyId, navigate, watchLobby, origin = window.location.
 
   const home = <button type="button" className="lobby-primary" onClick={() => navigate('/')}>Back to home</button>
   if (state.ended === 'cancelled') return <Screen title="Lobby cancelled">
-    <p role="status">The leader closed this lobby. No game was played.</p>{home}</Screen>
+    <p role="status">The leader closed this lobby, or it expired. No result was recorded.</p>{home}</Screen>
   if (state.ended === 'left') return <Screen title="You left the lobby">
     <p role="status">Your location is no longer shared with it.</p>{home}</Screen>
   if (state.ended === 'not-member') return <Screen title="Lobby unavailable">

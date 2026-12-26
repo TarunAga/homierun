@@ -99,6 +99,39 @@ describe('lobby controller', () => {
     expect(sent).toHaveLength(3)
   })
 
+  it('waits out a full server without losing anyone’s readiness, then retries the same start', async () => {
+    const { server, controller, state, navigate } = await setup()
+    server.fail('start_match_v1', 'CAPACITY_REACHED')
+    server.retryAfterMs = 20_000
+    expect(await controller.start()).toBe(false)
+    expect(state().notice).toBe('Too many games are running right now. Try again in 20 seconds.')
+    expect(state().ended).toBeNull()
+    await vi.advanceTimersByTimeAsync(19_000)
+    expect(startBlockers(state().snapshot!)).toEqual([])
+    expect(await controller.start()).toBe(false)
+    expect(server.sent('start_match_v1')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await controller.start()).toBe(true)
+    const [first, second] = server.sent('start_match_v1')
+    expect(second).toEqual(first)
+    expect(navigate).toHaveBeenCalledWith('/match/' + server.lobby.lobbyId, { replace: true })
+  })
+
+  // W05's commands close an expired lobby and answer PHASE_CHANGED. W06's start answers NOT_MEMBER.
+  it.each([
+    ['set_ready_v1', 'PHASE_CHANGED'], ['start_match_v1', 'NOT_MEMBER'],
+  ] as const)('shows an expired lobby as closed after %s answers %s', async (name, code) => {
+    const { server, controller, state } = await setup()
+    server.fail(name, code)
+    const cancelled = { ...server.lobby, phase: 'cancelled', revision: server.lobby.revision + 1 } as object
+    for (const key of ['settings', 'settingsVersion']) delete (cancelled as Record<string, unknown>)[key]
+    server.lobby = { ...cancelled, roster: server.lobby.roster.map(({ seatId, name }) => ({ seatId, name })) } as never
+    if (name === 'start_match_v1') await controller.start()
+    else await controller.ready({ ...fix, capturedAt: new Date().toISOString() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state().ended).toBe('cancelled')
+  })
+
   it('clears the invite and moves to the match on start', async () => {
     const { controller, invites, navigate, server } = await setup()
     await controller.start()
