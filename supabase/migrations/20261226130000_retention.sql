@@ -276,15 +276,17 @@ end $$;
 -- ---------------------------------------------------------------------------
 
 -- Signing in, refreshing a session and every game request count as activity.
--- Any seat, including one kept for results, protects the account.
+-- Any seat, including one kept for results, protects the account. The body is
+-- quoted so that Auth can still change its own columns.
 create function game.guest_is_idle(p_guest uuid, p_cutoff timestamptz) returns boolean
-language sql volatile set search_path = ''
-return exists (select from auth.users u where u.id = p_guest and u.is_anonymous
+language sql volatile set search_path = '' as $$
+  select exists (select from auth.users u where u.id = p_guest and u.is_anonymous
     and greatest(u.created_at, u.last_sign_in_at) < p_cutoff)
   and not exists (select from game.guest_activity a where a.guest_id = p_guest and a.last_seen_at >= p_cutoff)
   and not exists (select from auth.sessions s where s.user_id = p_guest
     and greatest(s.created_at, s.updated_at) >= p_cutoff)
-  and not exists (select from game.members m where m.guest_id = p_guest);
+  and not exists (select from game.members m where m.guest_id = p_guest)
+$$;
 
 -- Every game request first locks the guest's activity row, or inserts one that
 -- locks the Auth row. Holding both here means a request in progress is skipped

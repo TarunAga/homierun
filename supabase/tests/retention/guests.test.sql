@@ -38,6 +38,11 @@ create function pg_temp.refuse() returns trigger language plpgsql as $$ begin ra
 create trigger refuse before delete on auth.users for each row
   when (old.id = '00000000-0000-4000-8000-000000005012') execute function pg_temp.refuse();
 
+-- Auth belongs to the provider, which alters its tables on its own schedule.
+select is_empty($$ select objid::regprocedure, refobjid::regclass, refobjsubid from pg_depend d join pg_proc p on p.oid = d.objid
+  join pg_class c on c.oid = d.refobjid where d.classid = 'pg_proc'::regclass and d.refclassid = 'pg_class'::regclass
+  and p.pronamespace in ('game'::regnamespace, 'api'::regnamespace) and c.relnamespace = 'auth'::regnamespace $$,
+  'No function ties down a column that Auth owns');
 select is(retention_test.as_jobs('select removed from game.delete_idle_guests(1)'), '1', 'A batch is bounded');
 select is(retention_test.as_jobs('select format(''%s %s'', removed, failed) from game.delete_idle_guests(100)'), '2 1', 'A failure does not stop the rest');
 select is(exists (select from auth.users where id = pg_temp.id(n)), stays, case when stays then 'Keep: ' else 'Delete: ' end || label) from person;
