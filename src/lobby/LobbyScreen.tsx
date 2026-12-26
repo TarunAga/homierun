@@ -191,7 +191,8 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
       <p>{settings.taggerCount} {settings.taggerCount === 1 ? 'tagger' : 'taggers'} · {settings.startRadiusM} m
         start radius{settings.parkOutline ? ' inside a park outline' : ''} · catch within {settings.catchM} m ·{' '}
         {settings.roundSeconds.map(duration).join(', ')}</p>
-      <ZoneMap mountMap={ports.mountMap} view={zoneView} />
+      {/* The round preview brings its own map. */}
+      {!shown && <ZoneMap mountMap={ports.mountMap} view={zoneView} />}
       {shown
         ? <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} />
         : <button type="button" disabled={preview.loading || preview.waiting || offline}

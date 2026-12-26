@@ -68,3 +68,6 @@
 .lobby-ui .lobby-reasons { margin: 0; padding-left: 20px; overflow-wrap: anywhere }
 .lobby-ui .lobby-stop { position: sticky; bottom: 0; padding: 10px 0; background: #102922; display: flex; flex-direction: column; gap: 6px }
 .lobby-ui .lobby-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.lobby-ui p + p, .lobby-ui p + button { margin-top: 8px }
+/* Keep focused controls clear of the sticky Stop sharing bar. */
+.lobby-ui :is(button, input, textarea) { scroll-margin-bottom: 84px }
