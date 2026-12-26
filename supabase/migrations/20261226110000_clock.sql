@@ -253,5 +253,19 @@ begin
   return true;
 end $$;
 
+-- Call after advance, so a match whose final deadline passed keeps its result.
+create function game.cancel(p_lobby_id uuid, p_now timestamptz, p_reason text) returns void
+language plpgsql set search_path = '' as $$
+declare match_id uuid;
+begin
+  if not exists (select from game.lobbies where id = p_lobby_id and status in ('waiting','playing'))
+    then return; end if;
+  update game.matches m set phase = 'cancelled', deadline = null, center = null, park_outline = null,
+    terminal_reason = p_reason where m.lobby_id = p_lobby_id returning m.id into match_id;
+  perform game.clock_purge(match_id);
+  perform game.clock_release(p_lobby_id, 'cancelled', p_now);
+  update game.lobbies set revision = revision + 1 where id = p_lobby_id;
+end $$;
+
 set role postgres;
 revoke create on schema game, api from homierun_engine;
