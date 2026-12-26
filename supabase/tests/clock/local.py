@@ -138,14 +138,13 @@ class Held:
         expect(self.session.stdout.readline().strip() == "1", "Lobby row missing")
         return self
 
-    def wait_for(self, waiters):
+    def wait_for(self, waiters, who="usename = 'authenticator' and query like '%start_match_v1%'"):
         for _ in range(50):
-            blocked = query("""select count(*) from pg_stat_activity where wait_event_type = 'Lock'
-              and usename = 'authenticator' and query like '%start_match_v1%';""")
+            blocked = query(f"select count(*) from pg_stat_activity where wait_event_type = 'Lock' and {who};")
             if blocked == str(waiters):
                 return
             time.sleep(0.1)
-        raise RuntimeError("Requests did not queue on the lobby")
+        raise RuntimeError("Sessions did not queue on the lobby")
 
     def __exit__(self, *_):
         if self.session.poll() is None:
@@ -199,6 +198,114 @@ def totals(lobby):
       from game.matches m join game.assignments a on a.match_id = m.id where m.lobby_id = '{lobby}';""")
 
 
+def reschedule(lobby, seconds):
+    """Move the whole persisted schedule so the next deadline is this far away."""
+    return query(f"""begin;
+      create temp table shift on commit drop as
+        select id, date_trunc('milliseconds', clock_timestamp()) + interval '{seconds} seconds' - deadline as by
+          from game.matches where lobby_id='{lobby}';
+      update game.matches m set anchor_at = anchor_at + by, deadline = deadline + by from shift where shift.id = m.id;
+      update game.rounds r set starts_at = starts_at + by, ends_at = ends_at + by from shift where shift.id = r.match_id;
+      select game.wire_time(deadline) from game.matches where lobby_id='{lobby}';
+      commit;""")
+
+
+def outlast(deadline):
+    """Require that everyone queued before the deadline, then wait until it is past."""
+    expect(query(f"select clock_timestamp() < '{deadline}';") == "t", "Sessions queued too late to be useful")
+    while query(f"select clock_timestamp() > '{deadline}'::timestamptz + interval '300 ms';") != "t":
+        time.sleep(0.1)
+
+
+# How each internal caller uses the clock: lock, sample the time, advance, act.
+JOBS = {
+    "sweep": "",
+    "settle": "select game.settle('{lobby}', :'now');",
+    "cancel": "select 'cancelled' from game.cancel('{lobby}', :'now', 'PROBE');",
+}
+
+
+def reduce_together(lobby, order, before_release=lambda: None):
+    """Queue private callers in a known order on separate connections."""
+    tag, sessions, answers = "w06-" + uuid.uuid4().hex[:8], [], {}
+    try:
+        with Held(lobby) as held:
+            for count, job in enumerate(order, 1):
+                session = subprocess.Popen(DB, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                sessions.append(session)
+                session.stdin.write(f"""set application_name = '{tag}'; set statement_timeout = '15s';
+                  begin; set local role homierun_engine;
+                  select 1 as locked from game.lobbies where id = '{lobby}' for update \\gset
+                  select clock_timestamp() as now \\gset
+                  select game.advance('{lobby}', :'now');
+                  {JOBS[job].format(lobby=lobby)}
+                  commit;\n""")
+                session.stdin.close()
+                held.wait_for(count, f"application_name = '{tag}'")
+            before_release()
+        for job, session in zip(order, sessions):
+            answers[job] = session.stdout.read().split()
+            expect(session.wait(timeout=20) == 0, f"The {job} session failed")
+        return answers
+    finally:
+        for session in sessions:
+            if session.poll() is None:
+                session.terminate()
+            session.wait(timeout=5)
+
+
+def check_reducers(key, guests):
+    """Settle and cancel against a sweep, in both orders, before and across deadlines."""
+    def play(target, everyone_out):
+        # Reach round one or the final round two.
+        lobby = make_lobby(guests[:3])
+        expect(start(key, guests[0][1], command(lobby))[1]["ok"], "Could not start a match")
+        query(f"""begin; set local role homierun_engine;
+          select game.advance('{lobby}', anchor_at + interval '{30 if target == 1 else 90} seconds')
+            from game.matches where lobby_id = '{lobby}';
+          insert into game.outcomes(match_id, seat_id, round_index, reason, decided_at)
+            select match_id, seat_id, 1, 'disqualified', now() from game.assignments
+            where lobby_id = '{lobby}' and role = 'hider' and {everyone_out}; commit;""")
+        return lobby
+
+    def state(lobby):
+        return query(f"""select format('%s %s %s %s %s', m.phase, m.winner, l.revision,
+            (select count(*) from game.outcomes o where o.match_id = m.id),
+            l.settings is null and m.center is null and not exists (
+              select from game.members where lobby_id = l.id and participating))
+          from game.lobbies l join game.matches m on m.lobby_id = l.id where l.id = '{lobby}';""")
+
+    def scenario(target, order, crosses, answers, final, retained=None, everyone_out=True):
+        lobby = play(target, everyone_out)
+        label = " then ".join(order) + (" across a deadline" if crosses else "")
+        try:
+            deadline = reschedule(lobby, 3 if crosses else 30)
+            seen = reduce_together(lobby, order, (lambda: outlast(deadline)) if crosses else (lambda: None))
+            expect(seen == answers, f"{label}: callers saw {seen}")
+            expect(state(lobby) == final, f"{label}: ended as {state(lobby)}")
+            if retained:
+                expect(query(f"""select expires_at = '{deadline}'::timestamptz + interval '24 hours'
+                  from game.lobbies where id='{lobby}';""") == retained, f"{label}: retention moved")
+        finally:
+            query(f"delete from game.lobbies where id='{lobby}';")
+
+    # Revision 13 is one transition after round one opened. An early finish or a
+    # finish at the deadline adds one more. Whoever comes second adds nothing.
+    for order in (("sweep", "settle"), ("settle", "sweep")):
+        scenario(2, order, False, {"sweep": ["f"], "settle": ["f", "t"]}, "finished taggers 13 2 t", "f")
+        first = order[0]
+        scenario(2, order, True, {"sweep": ["t" if first == "sweep" else "f"],
+                                  "settle": ["t" if first == "settle" else "f", "f"]}, "finished taggers 13 2 t", "t")
+    for order in (("sweep", "cancel"), ("cancel", "sweep")):
+        first = order[0]
+        moved = {"sweep": ["t" if first == "sweep" else "f"], "cancel": ["t" if first == "cancel" else "f", "cancelled"]}
+        scenario(1, order, False, {"sweep": ["f"], "cancel": ["f", "cancelled"]}, "cancelled  13 2 t")
+        # The reveal happens first and is then cancelled, one revision each.
+        scenario(1, order, True, moved, "cancelled  14 0 t", everyone_out=False)
+        # The final deadline passed first, so the result stands.
+        scenario(2, order, True, moved, "finished taggers 13 2 t", "t")
+
+
 def check_requests(key, guests):
     leader, second = guests[0][1], guests[1][1]
     lobby = make_lobby(guests[:3])
@@ -223,21 +330,12 @@ def check_requests(key, guests):
         expect(first["ok"] and first["snapshot"] == retry["snapshot"], "A simultaneous retry saw another match")
         expect(totals(lobby) == "1 2 1 3", "The retry duplicated a match")
 
-        # Move the persisted schedule so dispersal ends in three seconds.
-        due = query(f"""begin;
-          create temp table shift on commit drop as
-            select id, clock_timestamp() + interval '3 seconds' - deadline as by from game.matches where lobby_id='{lobby}';
-          update game.matches m set anchor_at = anchor_at + by, deadline = deadline + by from shift where shift.id = m.id;
-          update game.rounds r set starts_at = starts_at + by, ends_at = ends_at + by from shift where shift.id = r.match_id;
-          select game.wire_time(deadline), game.wire_time(ends_at) from game.matches m
-            join game.rounds r on r.match_id = m.id and r.round_index = 1 where lobby_id='{lobby}';
-          commit;""")
-        opens, closes = due.split("|")
+        opens = reschedule(lobby, 3)
+        closes = query(f"""select game.wire_time(ends_at) from game.rounds r join game.matches m on m.id = match_id
+          where lobby_id = '{lobby}' and r.round_index = 1;""")
 
         def past_deadline():
-            expect(query(f"select clock_timestamp() < '{opens}';") == "t", "Requests queued too late to be useful")
-            while query(f"select clock_timestamp() > '{opens}'::timestamptz + interval '500 ms';") != "t":
-                time.sleep(0.1)
+            outlast(opens)
 
         current, stale = together(lobby, [(key, leader, same), (key, leader, command(lobby))], past_deadline)
         snapshot = current["snapshot"]
@@ -276,6 +374,8 @@ def main():
             guests.append((uuid.UUID(data["user"]["id"]), data["access_token"]))
         check_requests(key, guests)
         print("PASS: authenticated REST start, access denial, raced starts, raced retry, lock held across a deadline")
+        check_reducers(key, guests)
+        print("PASS: settle and cancel raced a sweep in both orders, before and across deadlines")
     finally:
         for guest, _ in guests:
             query(f"delete from auth.users where id='{guest}' and is_anonymous;")
