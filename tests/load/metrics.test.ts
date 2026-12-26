@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest'
+import { exitCode, judge, verdict, type StageFacts } from './budget'
+import { lockWaitBound, percentiles, summarize, type RequestRecord } from './metrics'
+
+const record = (change: Partial<RequestRecord> = {}): RequestRecord => ({
+  stage: 'test', group: 'game', name: 'sync_v1', ms: 20, burst: false, result: 'ok', code: '',
+  requestBytes: 300, requestHeaderBytes: 1000, responseBytes: 150, responseHeaderBytes: 400, ...change,
+})
+const many = (count: number, change: (index: number) => Partial<RequestRecord>) =>
+  Array.from({ length: count }, (_, index) => record(change(index)))
+
+function facts(requests: RequestRecord[], change: Partial<StageFacts> = {}): StageFacts {
+  return {
+    name: 'test', minMinutes: 1, violations: 0, scenarios: { turnover: true }, alerts: [], slowestJobMs: 20, clientDelayMs: 16,
+    summary: summarize({
+      requests, waits: [], lockSampleMs: 50, minutes: 2, matches: 1,
+      propagation: [{ kind: 'elimination', ms: 2900 }, { kind: 'reveal', ms: 100 }],
+    }),
+    ...change,
+  }
+}
+const missed = (input: StageFacts) => judge(input).filter(({ status }) => status !== 'met').map(({ measure }) => measure)
+
+describe('numbers', () => {
+  it('uses values that were observed', () => {
+    expect(percentiles([])).toBeNull()
+    expect(percentiles(Array.from({ length: 100 }, (_, i) => 100 - i)))
+      .toEqual({ count: 100, mean: 50.5, p50: 50, p95: 95, p99: 99, max: 100 })
+  })
+
+  it('never reports lock waits below what sampling can prove', () => {
+    expect(lockWaitBound([], 1000, 50)).toMatchObject({ p95: 50, max: 50 })
+    const waits = Array.from({ length: 49 }, () => ({ ms: 400, type: 'tuple' }))
+    expect(lockWaitBound(waits, 1000, 50)).toMatchObject({ p95: 50, max: 450 })
+    expect(lockWaitBound([...waits, ...waits], 1000, 50)).toMatchObject({ p95: 450 })
+  })
+
+  it('keeps the deliberate overload and cut connections out of the budget', () => {
+    const summary = summarize({
+      requests: [...many(10, () => ({})), record({ group: 'pressure', ms: 9000, result: 'failed', code: '503' }),
+        record({ result: 'cut', ms: 1 })],
+      propagation: [], waits: [], lockSampleMs: null, minutes: 1, matches: 2,
+    })
+    expect(summary.latencyMs.sync).toMatchObject({ count: 10, max: 20 })
+    expect(summary.failures).toMatchObject({ unexpected: 0, share: 0, codes: { 'sync_v1 failed 503': 1 } })
+    expect(summary.requests).toMatchObject({ total: 10, perMatch: 5, cutByTheRun: 1 })
+    expect(summary.lockWaitMs).toBeNull()
+    expect(summary.bytes).toMatchObject({ meanRequestBody: 300, meanResponseBody: 150, sentPerMatch: 6500 })
+  })
+})
+
+describe('budget', () => {
+  it('is met by a healthy stage', () => {
+    const checks = judge(facts(many(200, () => ({}))))
+    expect(checks.filter(({ status }) => status !== 'met')).toEqual([])
+    expect(exitCode(verdict(checks))).toBe(0)
+  })
+
+  it.each<[string, StageFacts]>([
+    ['Sync latency, p95', facts(many(100, i => ({ ms: i < 94 ? 20 : 750 })))],
+    ['Sync latency, p99', facts(many(100, i => ({ ms: i < 98 ? 20 : 2000 })))],
+    ['Unexpected failures', facts(many(100, i => i ? {} : { result: 'failed', code: 'timeout' }))],
+    ['Correctness violations', facts(many(10, () => ({})), { violations: 1 })],
+    ['Database health alerts', facts(many(10, () => ({})), { alerts: ['SWEEP_LATE'] })],
+    ['Slowest minute job', facts(many(10, () => ({})), { slowestJobMs: 15001 })],
+    ['Delay in the load generator, p99', facts(many(10, () => ({})), { clientDelayMs: 100 })],
+    ['Duration', facts(many(10, () => ({})), { minMinutes: 30 })],
+    ['Scenario: reconnect wave', facts(many(10, () => ({})), { scenarios: { 'reconnect wave': false } })],
+  ])('misses on %s', (measure, input) => {
+    expect(missed(input)).toContain(measure)
+    expect(exitCode(verdict(judge(input)))).toBe(1)
+  })
+
+  it('does not count a rule refusal as a failure', () => {
+    const input = facts(many(100, i => i % 2 ? {} : { result: 'refused', code: 'PHASE_CHANGED' }))
+    expect(missed(input)).toEqual([])
+  })
+
+  it('does not pass without a measurement', () => {
+    const input = facts(many(10, () => ({})), { alerts: null, clientDelayMs: null })
+    expect(verdict(judge(input))).toBe('incomplete')
+    expect(exitCode('incomplete')).not.toBe(0)
+    expect(verdict([])).toBe('missed')
+  })
+})
