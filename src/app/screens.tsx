@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { uuidSchema } from '../contracts'
-import { HomeScreen, JoinScreen, LobbyScreen } from '../lobby'
+import { createInviteStore, HomeScreen, JoinScreen, lastResult, LobbyScreen } from '../lobby'
 import { MatchScreen } from '../match'
 import type { Game } from './game'
 import { NotFound } from './messages'
@@ -58,9 +58,17 @@ function Match({ game }: { game: Game }) {
   const navigate = useNavigate()
   if (!id) return <NotFound />
   const go = (screen: string) => (lobbyId: string) => { void navigate(`/${screen}/${lobbyId}`, { replace: true }) }
+  // Starting the match retired the invite. The lobby screen clears it too, unless a link skipped that screen.
+  const started = (screen: string) => (lobbyId: string) => {
+    createInviteStore().clear(lobbyId)
+    go(screen)(lobbyId)
+  }
   return <MatchScreen lobbyId={id} ports={game.ports} watchLobby={game.watchLobby}
     onHome={() => { void navigate('/') }}
-    onWaiting={go('lobby')} onLive={go('match')} onEnded={go('results')} />
+    onWaiting={go('lobby')} onLive={started('match')} onEnded={lobbyId => {
+      lastResult.save(lobbyId)
+      started('results')(lobbyId)
+    }} />
 }
 
 export function gameScreens(game: Game) {

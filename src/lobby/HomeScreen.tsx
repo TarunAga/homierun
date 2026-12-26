@@ -3,6 +3,7 @@ import { nameSchema, type GamePorts, type Settings, type Snapshot } from '../con
 import { createCommandRunner } from './commands'
 import { createLobby, screenPath, type Navigate } from './entry'
 import { createInviteStore } from './invite'
+import { lastResult } from './lastResult'
 import { SettingsEditor } from './SettingsEditor'
 import { defaultDraft } from './settingsDraft'
 import { useCentreRequest, useLocationSession } from './useLocationSession'
@@ -18,18 +19,35 @@ export function HomeScreen({ ports, navigate }: HomeScreenProps) {
   const [current, setCurrent] = useState<Snapshot | null>(null)
   const [refused, setRefused] = useState(0)
 
-  // Look again after leaving Create, and when the server says we are already in a lobby.
+  // Look again after leaving Create, when the server says we are already in a lobby, and when back online.
   useEffect(() => {
-    const controller = new AbortController()
+    let controller = new AbortController()
+    async function look() {
+      controller.abort()
+      const { signal } = controller = new AbortController()
+      const find = async (input: { lobbyId?: string }) => {
+        const reply = await ports.transport.call('resume_v1',
+          { input: { ...input, requestId: crypto.randomUUID() } }, signal)
+        signal.throwIfAborted()
+        return reply
+      }
+      let reply = await find({})
+      const lobbyId = lastResult.load()
+      if (lobbyId && !reply.ok && reply.code === 'NOT_MEMBER') {
+        reply = await find({ lobbyId })
+        if (reply.ok ? reply.snapshot?.phase === 'cancelled' : reply.code === 'NOT_MEMBER') lastResult.clear()
+      }
+      if (reply.ok) setCurrent(reply.snapshot ?? null)
+      else if (reply.code === 'NOT_MEMBER') setCurrent(null)
+    }
     // A new visitor has no guest session yet; that is not an error worth showing.
-    void ports.transport.call('resume_v1', { input: { requestId: crypto.randomUUID() } }, controller.signal)
-      .then(reply => {
-        if (controller.signal.aborted) return
-        if (reply.ok) setCurrent(reply.snapshot ?? null)
-        else if (reply.code === 'NOT_MEMBER') setCurrent(null)
-      })
-      .catch(() => {})
-    return () => controller.abort()
+    const start = () => { look().catch(() => {}) }
+    start()
+    window.addEventListener('online', start)
+    return () => {
+      window.removeEventListener('online', start)
+      controller.abort()
+    }
   }, [ports.transport, creating, refused])
 
   const resume = current && current.phase !== 'cancelled' &&

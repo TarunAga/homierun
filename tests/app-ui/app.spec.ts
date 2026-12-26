@@ -403,3 +403,63 @@ for (const width of [320, 390]) {
     await expect(page.getByRole('button', { name: 'Join lobby' })).toBeFocused()
   })
 }
+
+test('home offers the results of the match this tab last saw end', async ({ page }) => {
+  const { server } = await hosted(page, { signedIn: true })
+  const results = page.getByRole('button', { name: 'See your last results' })
+  const asked = () => server.sent('resume_v1').map(input => input.lobbyId ?? null)
+  await page.goto('/')
+  await expect.poll(asked).toEqual([null])
+  server.lobby = { ...snapshots.finished } as never
+  await page.goto('/results/' + lobby.lobbyId)
+  await page.getByRole('button', { name: 'Back to home' }).click()
+  await results.click()
+  await expect(page).toHaveURL('/results/' + lobby.lobbyId)
+
+  // Only the lobby ID is kept, and only until this tab closes.
+  const stored = () => page.evaluate(() => JSON.stringify([{ ...sessionStorage }, Object.keys(localStorage)]))
+  expect(await stored()).toBe(JSON.stringify([{ 'homierun:last-result': lobby.lobbyId }, ['sb-project-auth-token']]))
+  const other = await page.context().newPage()
+  await hosted(other, { signedIn: true, server })
+  await other.goto('/')
+  await expect(other.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await other.waitForTimeout(300)
+  await expect(other.getByRole('button', { name: 'See your last results' })).toHaveCount(0)
+
+  // Expired results are forgotten.
+  server.fail('resume_v1', 'NOT_MEMBER', 'NOT_MEMBER')
+  await page.goto('/')
+  await expect.poll(stored).toBe(JSON.stringify([{}, ['sb-project-auth-token']]))
+  await expect(results).toHaveCount(0)
+})
+
+test('home looks for the current game again when the phone is back online', async ({ page }) => {
+  const { server, seen } = await hosted(page, { signedIn: true })
+  server.current = true
+  seen.down = true
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  // Let every retry of the first lookup fail.
+  await page.waitForTimeout(3_000)
+  const back = page.getByRole('button', { name: 'Return to your game' })
+  await expect(back).toHaveCount(0)
+  seen.down = false
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(back).toBeVisible()
+})
+
+test('the invite kept for the leader is gone once the match is open, however it was opened', async ({ page }) => {
+  const key = 'homierun.invite.' + lobby.lobbyId
+  const { server } = await hosted(page, { signedIn: true })
+  await page.goto('/')
+  for (const [snapshot, screen] of [[snapshots.dispersal, 'match'], [snapshots.finished, 'results']] as const) {
+    await page.evaluate(([name, value]) => sessionStorage.setItem(name!, value!),
+      [key, JSON.stringify({ inviteToken: token, joinCode: 'ABCDEFGH' })])
+    server.lobby = { ...snapshot } as never
+    // Never through the lobby screen, which clears it by itself.
+    await page.goto('/match/' + lobby.lobbyId)
+    await expect(page).toHaveURL(`/${screen}/${lobby.lobbyId}`)
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    await expect.poll(() => page.evaluate(name => sessionStorage.getItem(name), key)).toBeNull()
+  }
+})
