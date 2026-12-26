@@ -1,4 +1,4 @@
-import type { Availability, Fix, GamePorts, RpcResponse, Snapshot, WakeLock } from '../contracts'
+import type { Availability, Fix, GamePorts, RpcResponse, Snapshot } from '../contracts'
 import { TransportError, type WatchOptions } from '../transport'
 import { trackingHealth, type TrackingHealth } from '../location/status'
 import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
@@ -8,7 +8,7 @@ import {
   revealText, secondsLeft,
 } from './view'
 
-export type MatchPorts = Omit<GamePorts, 'wakeLock'> & { wakeLock: WakeLock | null }
+export type MatchPorts = GamePorts
 export type WatchLobby = (options: WatchOptions) => {
   stop(): void
   refresh(): unknown
