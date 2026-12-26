@@ -1,8 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { outcomes, roles, storedFixes } from './database'
-import { createLobby, Player, secondsLeft, start } from './players'
-
-const secret = /"(role|outcome|eligible|result|reason)"/
+import { createLobby, expectSealed, Player, secondsLeft, start } from './players'
 
 test('a full game: join, ready, hidden catch, reveal, spectate and results', async ({ browser }) => {
   const aster = await Player.open(browser, 'Aster')
@@ -39,12 +37,17 @@ test('a full game: join, ready, hidden catch, reveal, spectate and results', asy
       await aster.button('Remove player').click()
       await expect(elm.heading('Lobby unavailable')).toBeVisible()
       await elm.expectGps(0)
-      const syncs = elm.replies('sync_v1').length
+      // Stay on this screen for longer than one heartbeat, because leaving it would stop the syncs anyway.
+      const syncs = elm.requests('sync_v1')
+      expect(syncs).toBeGreaterThan(0)
+      await elm.page.waitForTimeout(4_500)
+      await expect(elm.heading('Lobby unavailable')).toBeVisible()
+      expect(elm.requests('sync_v1')).toBe(syncs)
       await expect(aster.button('Create new invite')).toBeVisible()
       await elm.button('Join with a code').click()
       await elm.join(code)
       await expect(elm.page.getByText('This invite isn’t available.')).toBeVisible()
-      expect(elm.replies('sync_v1').length).toBe(syncs)
+      expect(elm.requests('sync_v1')).toBe(syncs)
     })
 
     await test.step('preview, Stop sharing in the lobby, and readiness', async () => {
@@ -118,20 +121,18 @@ test('a full game: join, ready, hidden catch, reveal, spectate and results', asy
         expect(text).not.toMatch(/caught|you are (out|a )|spectat|hider/i)
         await expect(player.button('Pocket Mode')).toBeVisible()
       }
-      expect(await caught.page.locator('main').ariaSnapshot().then(tidy))
-        .toBe(await tagger.page.locator('main').ariaSnapshot().then(tidy))
+      // One phone may show a passing state, such as a reading on its way. A difference caused by the catch would stay.
+      await expect(async () => {
+        const [out, tagging] = await Promise.all([caught, tagger].map(player =>
+          player.page.locator('main').ariaSnapshot().then(tidy)))
+        expect(out).toBe(tagging)
+      }).toPass({ timeout: 8_000, intervals: [250] })
       await caught.shot('round-one-caught-player')
     })
 
     await test.step('the reveal reaches everyone at the first deadline', async () => {
       await Promise.all(players.map(player => expect(player.heading('Taggers revealed')).toBeVisible({ timeout: 35_000 })))
-      // Nothing sent before the reveal carried a role, an outcome or eligibility.
-      for (const player of players) {
-        const sealed = player.calls.filter(call => /"phase": ?"(dispersal|active)"/.test(call.reply)
-          && !/"roundIndex": ?2/.test(call.reply))
-        expect(sealed.length).toBeGreaterThan(0)
-        expect(sealed.filter(call => secret.test(call.reply))).toEqual([])
-      }
+      players.forEach(expectSealed)
       await expect(tagger.heading('You are a tagger')).toBeVisible()
       await expect(stopper.heading('You are a hider')).toBeVisible()
       await expect(caught.page.getByRole('main').getByText('You are out: caught.')).toBeVisible()
@@ -193,6 +194,8 @@ test('a full game: join, ready, hidden catch, reveal, spectate and results', asy
       await expect(elm.heading('Lobby unavailable')).toBeVisible()
       await aster.button('Back to home').click()
       await expect(aster.button('Create a lobby')).toBeVisible()
+      await aster.button('See your last results').click()
+      await expect(aster.heading('Hiders win')).toBeVisible()
     })
 
     expect(everyone.map(player => player.overlappingSyncs)).toEqual([0, 0, 0, 0, 0])

@@ -95,6 +95,9 @@ export class Player {
     return this.calls.filter(call => call.name === name).map(call => ({ ...call, reply: JSON.parse(call.reply || 'null') }))
   }
 
+  /** How often this phone has sent one command, answered or not. */
+  requests(name: string) { return this.sent.filter(entry => entry.split(' ', 1)[0]!.endsWith('/rpc/' + name)).length }
+
   async expectGps(live: number) {
     await expect.poll(async () => (await this.gps()).live, { message: `${this.name}: GPS watches` }).toBe(live)
     expect((await this.gps()).most, `${this.name}: GPS watches at once`).toBeLessThanOrEqual(1)
@@ -153,6 +156,26 @@ export async function createLobby(leader: Player, { rounds, radiusM = 100 }: Rul
 export async function start(leader: Player, everyone: Player[]) {
   await leader.button('Start game').click()
   await Promise.all(everyone.map(player => expect(player.heading('Spread out')).toBeVisible()))
+}
+
+const secret = /"(role|outcome|eligible|result|reason|tagger|hider|caught|disqualified|survived)"/
+const envelope = ['deadline', 'ok', 'revision', 'serverNow', 'snapshot', 'tracking']
+
+/** Checks every reply this phone received before roles came out, whatever the command and with or without a snapshot. */
+export function expectSealed(player: Player) {
+  const replies = player.calls.map(call => ({ ...call, body: JSON.parse(call.reply || 'null') }))
+  const round = replies.find(({ body }) => body?.snapshot?.phase === 'active')?.body.snapshot
+  expect(round, `${player.name}: round one`).toMatchObject({ roundIndex: 1 })
+  const reveal = replies.findIndex(({ body }) => ['intermission', 'finished'].includes(body?.snapshot?.phase))
+  expect(reveal, `${player.name}: reveal`).toBeGreaterThan(0)
+  // Replies can be recorded slightly out of order, so go by the server's clock as well.
+  const sealed = replies.filter(({ body }, index) =>
+    index < reveal || (body?.serverNow && Date.parse(body.serverNow) < Date.parse(round.deadline)))
+  expect(sealed.filter(call => secret.test(call.reply)), `${player.name}: sealed replies`).toEqual([])
+  // Most heartbeats bring no snapshot. Their fields must be the same for everyone.
+  const heartbeats = sealed.filter(({ name, body }) => name === 'sync_v1' && body?.ok && body.snapshot === null)
+  expect(heartbeats.length, `${player.name}: heartbeats without a snapshot`).toBeGreaterThan(0)
+  for (const { body } of heartbeats) expect(Object.keys(body).sort()).toEqual(envelope)
 }
 
 /** Seconds on the match clock, or 0 while it is syncing. */

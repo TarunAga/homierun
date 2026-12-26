@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { expire, outcomes, roles, storedFixes } from './database'
-import { createLobby, Player, start } from './players'
+import { createLobby, expectSealed, Player, start } from './players'
 
 test('one round: a catch, a boundary exit and a stop the server never heard', async ({ browser }) => {
   const ash = await Player.open(browser, 'Ash')
@@ -46,6 +46,7 @@ test('one round: a catch, a boundary exit and a stop the server never heard', as
     for (const player of players) await player.expectGps(1)
 
     await Promise.all(players.map(player => expect(player.heading('Taggers win')).toBeVisible({ timeout: 40_000 })))
+    players.forEach(expectSealed)
     await expect(runaway.page.getByText('Your result: Left the zone')).toBeVisible()
     await tagger.shot('results-taggers-win')
     for (const player of players) await player.expectGps(0)
