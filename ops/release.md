@@ -61,7 +61,7 @@ The test builds both targets with synthetic browser settings, runs Wrangler depl
 
 ## Recover a deployment
 
-- If a database plan or apply fails, halt before changing the Worker. Compare local and remote migration history against the release record from a protected shell. Use a reviewed forward migration to repair the state and repeat the plan. When data is corrupted, close admission, restore the backup into an isolated project and check counts, permissions and retention before a controlled cutover. Cancel compromised matches and purge expired location data before reopening.
+- If a database plan or apply fails, halt before changing the Worker. Compare local and remote migration history against the release record from a protected shell. Use a reviewed forward migration to repair the state and repeat the plan. When data is corrupted, close admission and [restore a backup](#restore-a-backup) into an isolated project before a controlled cutover. Cancel compromised matches with `select * from game.cancel_match('<lobby ID>');` and confirm that expired location data is gone before reopening.
 - If static assets, join, Auth, map, sync or session recovery regress after deploy, close admission if new matches could be affected. Pause further dispatches against that target and confirm no release job is active. In the Cloudflare dashboard, select the named target Worker and the recorded prior version. Use the version rollback action, or run the following with the chosen environment and its scoped credentials.
 
   ```sh
@@ -69,3 +69,31 @@ The test builds both targets with synthetic browser settings, runs Wrangler depl
   ```
 
   Check the origin and prior SHA by running `node ops/smoke.mjs "$PREVIOUS_SHA"` with the target's public build configuration and `RELEASE_SHA` set to the checkout SHA. This checks the prior asset URLs, manifest and join deep link. Worker rollback leaves applied database migrations in place. For the staging rehearsal, keep a synthetic match in progress while rolling back to the previous version and finish it using that client. Also reload a guest session to verify recovery. If the older version cannot be rolled back in Cloudflare, rebuild its exact commit with the same target settings and redeploy **only the frontend** after confirming compatibility with the existing migration head. Run the same checks before reopening admission.
+
+### Restore a backup
+
+A restored copy includes the scheduled jobs. Within a minute of starting it ends overdue matches and deletes expired results, positions and idle guests, so do not use it as the reference for its own check.
+
+1. Close admission on the source with `select * from game.set_admission(false);`. Take the reference counts from the source, not from the copy, and record the time and the backup's own timestamp.
+2. Restore the backup into the isolated project. As soon as its database accepts connections, stop the jobs from the SQL editor. The second query must return no rows.
+
+   ```sql
+   set role homierun_jobs;
+   select cron.unschedule(jobname) from cron.job where jobname like 'homierun-%';
+   reset role;
+   select jobname, username from cron.job where jobname like 'homierun-%';
+   ```
+
+   If a row remains under `postgres`, run the `select cron.unschedule` line again without changing role.
+3. Close admission on the copy too, since the backup may have been taken while it was open. Read `select start_time, command, status from cron.job_run_details order by start_time desc limit 10;` to see whether any job ran on the copy first. Compare its counts with the reference, and allow for changes made after the backup and for rows that a job already removed. Check permissions.
+4. At cutover, unschedule the jobs on the source in the same way, then schedule them on the copy. Use the fallback in [the W10 handoff](../handoffs/W10.md) instead if this project runs its jobs as `postgres`.
+
+   ```sql
+   set role homierun_jobs;
+   select cron.schedule('homierun-minute', '* * * * *', 'call game.run_minute()');
+   select cron.schedule('homierun-guests', '17 * * * *', 'call game.run_guests()');
+   select cron.schedule('homierun-health', '* * * * *', 'select game.report_health()');
+   reset role;
+   ```
+
+5. Wait two minutes. `select game.health();` must show recent runs and no alerts before you open admission. Delete the isolated project or the old source when it is no longer needed, because neither removes expired player data while its jobs are off.
