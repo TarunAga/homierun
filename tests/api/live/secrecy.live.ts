@@ -24,12 +24,19 @@ async function play(moves: Move[]) {
   const seats = new Map(roster.map(({ seatId, name }) => [seatId, names.indexOf(name)]))
 
   const seen: string[][] = names.map(() => [])
+  const clocks: number[][] = names.map(() => [])
   /** Lets every seat make the same request, and writes down the reply without IDs and clock readings. */
   async function everyone(label: string, act: (player: Guest, seat: number) => ReturnType<Guest['call']>) {
     const replies = await Promise.all(players.map(act))
     expect(new Set(replies.flatMap(reply => reply.ok ? [reply.deadline] : [])).size, `${label}: deadlines`).toBeLessThanOrEqual(1)
     const self = names.map(name => roster.find(entry => entry.name === name)!.seatId)
+    const times = replies.flatMap(reply => 'serverNow' in reply ? [Date.parse(reply.serverNow)] : [])
+    if (times.length) expect(Math.max(...times) - Math.min(...times), `${label}: clocks`).toBeLessThan(5000)
     replies.forEach((reply, seat) => {
+      if ('serverNow' in reply) {
+        expect(reply.serverNow).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+        clocks[seat]!.push(Date.parse(reply.serverNow))
+      }
       const text = JSON.stringify(reply, (field, value) => {
         if (field === 'serverNow' || field === 'deadline') return value && 'time'
         // Rosters are sorted by a random seat ID.
@@ -55,6 +62,7 @@ async function play(moves: Move[]) {
   // The hidden truth is settled now. Everything from here on must hide it.
   await pause(0.3)
   const hidden = names.map(name => outcomes(lobbyId).get(name) ?? 'playing')
+  for (const times of clocks) times.length = 0
   await step('the same reading again', 1, second)
   await step('an older reading', 0, first)
   await everyone('full snapshot', player => player.sync(undefined, 1, null))
@@ -66,12 +74,16 @@ async function play(moves: Move[]) {
   await everyone('leaving', player => player.call('manage_lobby_v1', { lobbyId, settingsVersion, action: 'leave' }))
   await everyone('starting again', player => player.call('start_match_v1', { ...command, requestId: randomUUID() }))
   await everyone('a second lobby', player => player.call('join_lobby_v1', { name: 'Again', joinCode: 'ABCDEFGH' }))
+  // Newer than every reading so far, so that only the stop can refuse them.
+  const late = players.map(() => fixAt())
   const stop = randomUUID()
   await everyone('stop', player => player.call('stop_tracking_v1', { requestId: stop, lobbyId }))
   await everyone('stop retried', player => player.call('stop_tracking_v1', { requestId: stop, lobbyId }))
   await everyone('stop reused', player => player.call('stop_tracking_v1', { requestId: stop, lobbyId: randomUUID() }))
-  await everyone('a reading from before the stop', player => player.sync(fixAt(0, { age: 1 }), 1, open))
+  await everyone('a reading from before the stop', (player, seat) => player.sync(late[seat], 1, open))
   expect(storedFixes(lobbyId)).toBe(0)
+  // A coarser clock for some seats would tell them apart.
+  for (const [seat, times] of clocks.entries()) expect(times.some(time => time % 100), `${names[seat]}: milliseconds`).toBe(true)
 
   passDeadline(lobbyId)
   const reveal = await Promise.all(players.map(player => player.snapshot()))

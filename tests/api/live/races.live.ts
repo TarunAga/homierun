@@ -77,7 +77,12 @@ it('does not start over a settings change or a withdrawal that came first, nor c
     const replies = await queued(lobbyId, { settings: [save, start], stop: [stop, start], start: [start, save] }[first])
     expect(replies.map(reply => reply.ok || reply.code), first).toEqual(
       [true, first === 'start' ? 'PHASE_CHANGED' : 'STALE_VERSION'])
-    expect((await players[2].snapshot()).phase).toBe(first === 'start' ? 'dispersal' : 'waiting')
+    const after = await players[2].snapshot()
+    expect(after.phase).toBe(first === 'start' ? 'dispersal' : 'waiting')
+    // With the new revision the start still has to wait for whoever is no longer ready.
+    if (first === 'stop') {
+      expect(await players[0].call('start_match_v1', { ...versioned, expectedRevision: after.revision })).toMatchObject({ code: 'NOT_READY' })
+    }
   }
 })
 

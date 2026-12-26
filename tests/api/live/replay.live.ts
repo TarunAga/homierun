@@ -119,7 +119,8 @@ it('answers replays from an earlier phase with the present state and without a s
   const reading = fixAt()
   expect(await ben.sync(reading, 1)).toMatchObject({ tracking: 'good' })
   const stop = { requestId: randomUUID(), lobbyId }
-  const late = fixAt(0, { age: 0.5 })
+  // Newer than the last accepted reading, so that only the stop can refuse it.
+  const late = fixAt()
   await ben.ok('stop_tracking_v1', stop)
   for (const fix of [reading, late, late]) expect(await ben.sync(fix, 1)).toMatchObject({ ok: true, tracking: 'off' })
   await pause(2.1)

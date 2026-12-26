@@ -47,6 +47,9 @@ beforeAll(async () => {
   seats.Outsider = (await outsider.snapshot()).selfSeatId
   const versioned = { lobbyId, settingsVersion: 1 }
   await former.ok('manage_lobby_v1', { ...versioned, action: 'remove_member', targetSeatId: seats.Removed })
+  // The change of leader retires the invite too, so look before it.
+  const { joinCode } = oldInvite
+  expect(await removed.call('join_lobby_v1', { name: 'Removed', joinCode }), 'the invite after a removal').toMatchObject({ code: 'INVITE_UNAVAILABLE' })
   await former.ok('manage_lobby_v1', { ...versioned, action: 'transfer_leader', targetSeatId: seats.Leader })
 })
 
