@@ -79,6 +79,12 @@ describe('invite link capture', () => {
     expect(replaced).toEqual(['/join'])
   })
 
+  it.each(['/Join', '/JOIN/'])('removes the fragment from %s, which the router also serves', pathname => {
+    const { value, replaced } = page('#' + token, pathname)
+    expect(captureInvite(value)).toEqual({ token })
+    expect(replaced).toEqual(['/join'])
+  })
+
   it('leaves other pages alone', () => {
     const { value, replaced } = page('#' + token, '/')
     expect(captureInvite(value)).toBeNull()

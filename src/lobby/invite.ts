@@ -66,7 +66,7 @@ let captured: LinkInvite = null
  */
 export function captureInvite(page: Page = window): LinkInvite {
   const { hash, pathname } = page.location
-  if (hash.length > 1 && pathname.replace(/\/+$/, '') === '/join') {
+  if (hash.length > 1 && /^\/join\/*$/i.test(pathname)) {
     const token = hash.slice(1)
     captured = tokenPattern.test(token) ? { token } : { invalid: true }
     page.history.replaceState(page.history.state, '', '/join')
