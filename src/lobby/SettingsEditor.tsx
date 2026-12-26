@@ -6,7 +6,7 @@ import { errorText, failureText } from './messages'
 import { ParkOutline } from './ParkOutline'
 import { automaticBreaks, removeRound, setRounds, validateDraft, type Draft } from './settingsDraft'
 import type { LocationSession } from './useLocationSession'
-import { Alert, Field, useCooldown } from './ui'
+import { Alert, Field, useCooldown, useFocusReturn } from './ui'
 import { ZonePreview, type Preview } from './ZonePreview'
 
 /** Loads a server preview for exactly these settings. */
@@ -71,6 +71,9 @@ export function SettingsEditor({
   const [showAll, setShowAll] = useState(false)
   const preview = usePreview(ports)
   const shown = preview.for(settings)
+  const previewWaiting = preview.loading || preview.waiting
+  const previewButton = useFocusReturn(previewWaiting)
+  const confirmButton = useFocusReturn(confirmDisabled ?? false)
   const breaks = automaticBreaks(draft)
   const set = (change: Partial<Draft>) => onChange({ ...draft, ...change })
   // Do not flag an untouched, empty centre until the leader asks for a preview.
@@ -145,7 +148,7 @@ export function SettingsEditor({
     <ParkOutline center={center} radiusM={Number(draft.startRadiusM)} value={draft.outline}
       error={errors.parkOutline} onChange={outline => set({ outline })} position={location.fix} />
 
-    <button type="submit" disabled={preview.loading || preview.waiting}>
+    <button type="submit" ref={previewButton} disabled={previewWaiting}>
       {preview.loading ? 'Loading preview…' : 'Preview schedule and zones'}
     </button>
     <Alert>{showAll && !settings
@@ -153,7 +156,7 @@ export function SettingsEditor({
     {settings && shown
       ? <>
         <ZonePreview settings={settings} preview={shown} mountMap={ports.mountMap} />
-        <button type="button" className="lobby-primary" disabled={confirmDisabled}
+        <button type="button" className="lobby-primary" ref={confirmButton} disabled={confirmDisabled}
           onClick={() => onConfirm(settings)}>{confirmLabel}</button>
       </>
       : <p>Preview the schedule and zones to continue.</p>}

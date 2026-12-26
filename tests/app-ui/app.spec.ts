@@ -60,6 +60,11 @@ async function hosted(page: Page, { signedIn = false, blocked = false, server = 
       return route.fulfill({ contentType: 'text/javascript', body: `window.turnstile = {
         render(element, options) {
           element.textContent = 'Synthetic check for ' + options.sitekey
+          // The real widget has these fixed sizes.
+          const box = document.createElement('div')
+          const [width, height] = options.size === 'compact' ? [150, 140] : [300, 65]
+          box.style.cssText = 'margin:0;width:' + width + 'px;height:' + height + 'px'
+          element.append(box)
           if (window.check === 'wait') return 'widget'
           setTimeout(() => window.check === 'fail'
             ? options['error-callback']('600010') : options.callback('synthetic-proof'), 300)
@@ -358,3 +363,43 @@ test('a session that expires without signal is a lost connection, and play resum
   await expect(lost).toHaveCount(0, { timeout: 5_000 })
   expect(seen.signups).toEqual([])
 })
+
+test('Back during the human check closes it, and nobody joins', async ({ page }) => {
+  const { seen, server } = await hosted(page)
+  await page.goto('/')
+  await page.evaluate(() => { Object.assign(window, { check: 'wait' }) })
+  await page.getByRole('button', { name: 'Join with a code' }).click()
+  await page.getByLabel('Join code').fill('ABCDEFGH')
+  await join(page)
+  await expect(page.getByText('Synthetic check')).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  // The next check starts afresh, and this one passes after Back.
+  await page.evaluate(() => { Object.assign(window, { check: 'pass' }) })
+  await page.getByRole('button', { name: 'Join with a code' }).click()
+  await page.getByLabel('Join code').fill('ABCDEFGH')
+  await join(page)
+  await expect(page.getByText('Synthetic check')).toBeVisible()
+  await page.goBack()
+  await page.waitForTimeout(1_000)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(seen.signups).toEqual([])
+  expect(server.sent('join_lobby_v1')).toEqual([])
+})
+
+for (const width of [320, 390]) {
+  test(`the human check fits a ${width} px screen and gives focus back when cancelled`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 568 })
+    await hosted(page)
+    await page.goto('/join#' + token)
+    await page.evaluate(() => { Object.assign(window, { check: 'wait' }) })
+    await join(page)
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByText('Synthetic check')).toBeVisible()
+    expect(await dialog.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByRole('button', { name: 'Join lobby' })).toBeFocused()
+  })
+}

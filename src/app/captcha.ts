@@ -33,7 +33,7 @@ function load() {
   return loading
 }
 
-/** Asks for one fresh proof. Rejects if the player cancels or the check fails. */
+/** Asks for one fresh proof. Rejects if the player cancels or leaves the page, or the check fails. */
 export function createCaptcha(siteKey: string) {
   return async function captchaToken(): Promise<string> {
     const dialog = document.createElement('dialog')
@@ -52,26 +52,35 @@ export function createCaptcha(siteKey: string) {
     document.body.append(dialog)
     dialog.showModal()
     let id: string | undefined
+    // The dialog blocks the page behind it, so only Back or Forward can take the player away.
+    let leave = () => {}
+    const left = () => leave()
+    window.addEventListener('popstate', left)
     try {
       return await new Promise<string>((resolve, reject) => {
         const fail = () => {
           reject(new Error('Human check failed'))
           return true
         }
-        cancel.onclick = fail
+        cancel.onclick = leave = fail
         // Escape closes the dialog.
         dialog.onclose = fail
         load().then(turnstile => {
           if (!dialog.open) return
           id = turnstile.render(widget, {
             sitekey: siteKey, theme: 'dark', retry: 'never',
+            // The normal widget is 300 pixels wide.
+            size: widget.clientWidth < 300 ? 'compact' : 'normal',
             callback: resolve, 'error-callback': fail, 'timeout-callback': fail, 'unsupported-callback': fail,
           })
         }).catch(fail)
       })
     } finally {
       if (id !== undefined) api()?.remove(id)
+      window.removeEventListener('popstate', left)
       dialog.onclose = null
+      // Closing also gives focus back to a control that can still take it.
+      dialog.close()
       dialog.remove()
     }
   }
