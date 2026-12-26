@@ -60,7 +60,11 @@
 .pocket > * { width: 100%; max-width: 480px; margin-inline: auto }
 .pocket p { margin: .3rem auto }
 .pocket h1 { font-size: 1rem; letter-spacing: .15em; text-transform: uppercase; margin: 0 }
-.pocket .pocket__stop { width: auto; margin: 0 0 0 auto; border-color: #a9685f; color: #ffb8ad; background: transparent }
+/* Stays in reach when a short landscape screen has to scroll. */
+.pocket .pocket__stop {
+  position: sticky; top: 0; z-index: 1; width: auto; margin: 0 0 0 auto;
+  border-color: #a9685f; color: #ffb8ad; background: #050706;
+}
 .pocket__body { margin-block: auto !important }
 .pocket__label, .pocket__note { color: #8fa39a; font-size: .85rem }
 .pocket__time { font-size: clamp(3.5rem, 19vw, 6rem); line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums }

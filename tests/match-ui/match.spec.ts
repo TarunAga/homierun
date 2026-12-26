@@ -75,6 +75,30 @@ test('keeps sealed screens and cues identical for two players with the same GPS'
   expect(second).toEqual(first)
 })
 
+test('keeps Stop sharing in reach in Pocket Mode on a short landscape screen', async ({ page }, info) => {
+  await page.setViewportSize({ width: 568, height: 320 })
+  await open(page)
+  await page.evaluate(() => { window.harness.gps.meters = 230; window.harness.visibility('hidden')
+    window.harness.advance(45_000) })
+  await page.evaluate(() => window.harness.visibility('visible'))
+  await enter(page)
+  const stop = pocket(page).getByRole('button', { name: 'Stop sharing' })
+  await expect(stop).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('landscape-top.png') })
+  const end = await pocket(page).evaluate(node => {
+    node.scrollTop = node.scrollHeight
+    return node.scrollTop
+  })
+  expect(end).toBeGreaterThan(0)
+  await expect(holdButton(page)).toBeInViewport({ ratio: 1 })
+  await expect(stop).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('landscape-end.png') })
+  await stop.tap()
+  await expect(pocket(page)).toHaveCount(0)
+  await expect(page.getByText('Location sharing is off.')).toBeVisible()
+  expect(await counts(page)).toMatchObject({ watches: 0, stops: 1 })
+})
+
 test('counts down to Syncing and announces phases but not seconds', async ({ page }) => {
   await open(page, { phase: 'dispersal', remaining: '2' })
   const announcer = page.locator('[aria-live="polite"][aria-atomic="true"]')
