@@ -85,7 +85,7 @@ jobs:
       - run: npx --no-install playwright install --with-deps chromium
       - name: Start local Supabase
         id: start
-        run: npx --no-install supabase start --exclude studio,postgres-meta,edge-runtime,logflare,vector,imgproxy,realtime,storage-api,mailpit > /dev/null
+        run: npx --no-install supabase start --exclude studio,postgres-meta,edge-runtime,logflare,vector,imgproxy,realtime,storage-api,mailpit 2>&1 > /dev/null | node tests/redact.mjs test-results/logs/start.log
       - name: Apply migrations twice
         run: node tests/api/live/migrations.mjs 2>&1 | node tests/redact.mjs test-results/logs/migrations.log
       - name: Point the app at the local stack
@@ -111,11 +111,15 @@ jobs:
       - name: Test the public interface
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
         run: npx --no-install vitest run --config tests/api/live/vitest.config.ts 2>&1 | node tests/redact.mjs test-results/logs/api.log
+      - name: Build the earlier client for the rollback game
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        run: node tests/e2e/live/previous.mjs "$PREVIOUS_SHA" 2>&1 | node tests/redact.mjs test-results/logs/previous.log
       - name: Play in browsers
         if: ${{ !cancelled() && steps.env.outcome == 'success' }}
-        run: |
-          node tests/e2e/live/previous.mjs "$PREVIOUS_SHA"
-          npx --no-install playwright test --config tests/e2e/live/playwright.config.ts 2>&1 | node tests/redact.mjs test-results/logs/live.log
+        run: npx --no-install playwright test --config tests/e2e/live/playwright.config.ts --project=games 2>&1 | node tests/redact.mjs test-results/logs/live.log
+      - name: Play on a full server
+        if: ${{ !cancelled() && steps.env.outcome == 'success' }}
+        run: npx --no-install playwright test --config tests/e2e/live/playwright.config.ts --project=limit --no-deps 2>&1 | node tests/redact.mjs test-results/logs/limit.log
       - name: Serve a clean release build with its headers
         if: ${{ !cancelled() }}
         env:
