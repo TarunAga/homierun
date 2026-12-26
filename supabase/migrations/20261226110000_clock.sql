@@ -267,5 +267,142 @@ begin
   update game.lobbies set revision = revision + 1 where id = p_lobby_id;
 end $$;
 
+-- Freeze the locked waiting lobby into a match. Raise HR000 with a public
+-- error code to undo everything done in the caller's block.
+create function game.clock_start(p_lobby_id uuid, p_now timestamptz) returns void
+language plpgsql set search_path = '' as $$
+declare
+  config jsonb;
+  -- Clients see milliseconds. Keep every deadline exactly representable.
+  anchor timestamptz := date_trunc('milliseconds', p_now);
+  match uuid := gen_random_uuid();
+  players integer;
+  taggers integer;
+  planned integer;
+begin
+  select settings into strict config from game.lobbies where id = p_lobby_id;
+  select count(*) into players from game.members where lobby_id = p_lobby_id;
+  taggers := (config ->> 'taggerCount')::integer;
+  if game.ready_to_start(p_lobby_id, p_now) is not true
+    or players not between 3 and 20 or taggers not between 1 and players - 1 then
+    raise exception using errcode = 'HR000', message = 'NOT_READY';
+  end if;
+
+  insert into game.matches(id, lobby_id, ruleset_version, center, park_outline, anchor_at, phase, deadline)
+    values (match, p_lobby_id, 'v1',
+      gis.st_setsrid(gis.st_makepoint((config #>> '{center,lng}')::float8,
+        (config #>> '{center,lat}')::float8), 4326)::gis.geography,
+      case when jsonb_typeof(config -> 'parkOutline') = 'object' then
+        gis.st_setsrid(gis.st_geomfromgeojson(config ->> 'parkOutline'), 4326) end,
+      anchor, 'dispersal', anchor);
+  insert into game.rounds(match_id, round_index, starts_at, ends_at, radius_m, clipped_zone, break_seconds)
+    select match, z.round_index, anchor + make_interval(secs => z.starts_offset_s),
+      anchor + make_interval(secs => z.ends_offset_s), z.radius_m, z.clipped_zone, z.break_seconds
+    from game.zone_schedule(config) z;
+  get diagnostics planned = row_count;
+  if planned = 0 or planned <> jsonb_array_length(config -> 'roundSeconds') then
+    raise exception using errcode = 'HR000', message = 'INVALID_INPUT';
+  end if;
+  update game.matches set deadline = (select starts_at from game.rounds r
+    where r.match_id = match and r.round_index = 1) where id = match;
+  -- Validate the sequence here, as the engine and inside the caller's handler.
+  -- At commit it would run as the API role, which cannot read these tables.
+  set constraints game.valid_schedule, game.current_round immediate;
+  set constraints game.valid_schedule, game.current_round deferred;
+
+  -- gen_random_uuid draws from the server's strong random source.
+  insert into game.assignments(match_id, lobby_id, seat_id, role)
+    select match, p_lobby_id, shuffled.seat_id,
+      case when row_number() over (order by shuffled.key) <= taggers then 'tagger' else 'hider' end
+    from (select s.seat_id, gen_random_uuid() as key
+          from game.members s where s.lobby_id = p_lobby_id) shuffled;
+  insert into game.coverage(match_id, seat_id)
+    select match, seat_id from game.assignments where match_id = match
+    union all select match, null;
+
+  update game.members set ready_version = null, ready_fix_at = null where lobby_id = p_lobby_id;
+  update game.lobbies set status = 'playing', invite_digest = null, code_digest = null,
+    revision = revision + 1, last_active_at = p_now,
+    expires_at = (select max(ends_at) from game.rounds where match_id = match) + interval '24 hours'
+    where id = p_lobby_id;
+end $$;
+
+create function game.start_match_v1(input jsonb) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  uuid_format constant text := '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$';
+  lobby uuid;
+  version numeric;
+  expected numeric;
+  delay integer;
+  caller record;
+  l game.lobbies;
+  claim record;
+begin
+  -- Separate statements, so no cast runs before its type check.
+  if input is null or jsonb_typeof(input) <> 'object' then return game.failure('INVALID_INPUT'); end if;
+  if (select count(*) from jsonb_object_keys(input)) <> 4
+    or not input ?& array['requestId','lobbyId','settingsVersion','expectedRevision']
+    or jsonb_typeof(input -> 'requestId') <> 'string' or input ->> 'requestId' !~ uuid_format
+    or jsonb_typeof(input -> 'lobbyId') <> 'string' or input ->> 'lobbyId' !~ uuid_format
+    or jsonb_typeof(input -> 'settingsVersion') <> 'number'
+    or jsonb_typeof(input -> 'expectedRevision') <> 'number'
+    then return game.failure('INVALID_INPUT'); end if;
+  lobby := (input ->> 'lobbyId')::uuid;
+  version := (input ->> 'settingsVersion')::numeric;
+  expected := (input ->> 'expectedRevision')::numeric;
+  if version <> trunc(version) or version not between 0 and 2147483647
+    or expected <> trunc(expected) or expected not between 0 and 9007199254740991
+    then return game.failure('INVALID_INPUT'); end if;
+
+  delay := game.throttle('start_match_v1');
+  if delay > 0 then return game.failure('RATE_LIMITED', delay); end if;
+
+  select * into caller from game.lock_member(lobby);
+  if not found then return game.failure('NOT_MEMBER'); end if;
+  -- Outside the block below: due transitions survive a rejected command.
+  perform game.advance(lobby, caller.locked_at);
+  if not caller.is_leader then return game.failure('FORBIDDEN'); end if;
+  select * into strict l from game.lobbies where id = lobby;
+  if l.status = 'waiting' and l.expires_at <= caller.locked_at then
+    return game.failure('NOT_MEMBER');
+  end if;
+
+  begin
+    select * into strict claim from game.claim_request('start_match_v1', (input ->> 'requestId')::uuid,
+      jsonb_build_object('lobbyId', lobby, 'settingsVersion', version::integer,
+        'expectedRevision', expected::bigint));
+    if claim.decision = 'new' then
+      if l.status <> 'waiting' then
+        raise exception using errcode = 'HR000', message = 'PHASE_CHANGED';
+      elsif l.settings_version <> version or l.revision <> expected then
+        raise exception using errcode = 'HR000', message = 'STALE_VERSION';
+      end if;
+      perform game.clock_start(lobby, caller.locked_at);
+      update game.request_keys set lobby_id = lobby
+        where guest_id = game.actor() and operation = 'start_match_v1'
+          and request_id = (input ->> 'requestId')::uuid;
+    elsif claim.decision <> 'replay' then
+      return game.failure('REQUEST_CONFLICT');
+    end if;
+  exception when sqlstate 'HR000' then
+    return game.failure(sqlerrm);
+  end;
+  -- A replay lands here too and reads whatever the match has become.
+  return game.reply(lobby, caller.seat_id, caller.locked_at);
+exception
+  when insufficient_privilege then return game.failure('FORBIDDEN');
+  when others then
+    -- The browser retries a 5xx. Neither it nor the log sees row contents.
+    raise log 'start_match_v1 failed with SQLSTATE %', sqlstate;
+    raise exception using errcode = 'PT500', message = 'UNAVAILABLE';
+end $$;
+
+create function api.start_match_v1(input jsonb) returns jsonb
+language sql security invoker set search_path = ''
+return game.start_match_v1(input);
+
 set role postgres;
 revoke create on schema game, api from homierun_engine;
+revoke all on function game.start_match_v1(jsonb), api.start_match_v1(jsonb) from public, anon, authenticated;
+grant execute on function game.start_match_v1(jsonb), api.start_match_v1(jsonb) to authenticated;
