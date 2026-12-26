@@ -1,0 +1,163 @@
+import { expect, test, type Page } from '@playwright/test'
+import { createFakeServer, waitingLobby } from '../lobby-ui/fakeServer'
+
+const lobby = waitingLobby()
+const token = 'ab'.repeat(16)
+const session = {
+  access_token: 'synthetic-guest', token_type: 'bearer', expires_in: 3600, refresh_token: 'synthetic-refresh',
+  expires_at: 4_000_000_000, user: { id: '40000000-0000-4000-8000-000000000001', aud: 'authenticated', is_anonymous: true },
+}
+const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+
+/** Answers for the hosted project and the human check. Anything else outside the app is recorded and blocked. */
+async function hosted(page: Page, { signedIn = false, blocked = false } = {}) {
+  const server = createFakeServer(lobby)
+  const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[] }
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    seen.urls.push(request.url())
+    if (url.hostname === '127.0.0.1') return route.continue()
+    if (url.hostname === 'project.example.test') {
+      if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
+      if (url.pathname === '/auth/v1/signup') {
+        seen.signups.push(request.postDataJSON())
+        return route.fulfill({ json: session, headers: cors })
+      }
+      const name = /^\/rest\/v1\/rpc\/(\w+)$/.exec(url.pathname)?.[1]
+      if (name) {
+        return route.fulfill({ json: await server.transport.call(name as 'sync_v1', request.postDataJSON()), headers: cors })
+      }
+    }
+    if (url.hostname === 'challenges.cloudflare.com') {
+      seen.checks++
+      if (blocked) return route.abort()
+      return route.fulfill({ contentType: 'text/javascript', body: `window.turnstile = {
+        render(element, options) {
+          element.textContent = 'Synthetic check for ' + options.sitekey
+          if (window.check === 'wait') return 'widget'
+          setTimeout(() => window.check === 'fail'
+            ? options['error-callback']('600010') : options.callback('synthetic-proof'), 300)
+          return 'widget'
+        },
+        remove() {},
+      }` })
+    }
+    seen.unexpected.push(url.origin)
+    return route.abort()
+  })
+  if (signedIn) {
+    await page.addInitScript(value => localStorage.setItem('sb-project-auth-token', value), JSON.stringify(session))
+  }
+  return { server, seen }
+}
+
+async function join(page: Page) {
+  await page.getByLabel('Your name').fill('Birch')
+  await page.getByRole('button', { name: 'Join lobby' }).click()
+}
+
+test('an invite link joins after one human check and leaves no trace of the token', async ({ page }) => {
+  const { seen, server } = await hosted(page)
+  await page.goto('/join#' + token)
+  await expect(page.getByText('Invite link received')).toBeVisible()
+  expect(page.url()).toMatch(/\/join$/)
+  // Nothing is asked of a visitor who has not decided to play yet.
+  expect(seen).toMatchObject({ signups: [], checks: 0 })
+  await join(page)
+  const dialog = page.getByRole('dialog', { name: 'Checking you’re a person' })
+  await expect(dialog).toBeVisible()
+  await expect(page).toHaveURL('/lobby/' + lobby.lobbyId)
+  await expect(dialog).toHaveCount(0)
+  expect(seen.checks).toBe(1)
+  expect(seen.signups).toEqual([expect.objectContaining({ gotrue_meta_security: { captcha_token: 'synthetic-proof' } })])
+  expect(server.sent('join_lobby_v1')).toMatchObject([{ inviteToken: token }])
+  expect(seen.urls.join()).not.toContain(token)
+  expect(seen.unexpected).toEqual([])
+
+  await page.goBack()
+  await page.goForward()
+  expect(page.url()).not.toContain(token)
+  // A returning guest is not checked again.
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Lobby' })).toBeVisible()
+  expect(seen.signups).toHaveLength(1)
+})
+
+test('a failed, blocked or cancelled human check explains itself and can be tried again', async ({ page }) => {
+  const { seen } = await hosted(page)
+  await page.goto('/join#' + token)
+  const behave = (value: string) => page.evaluate(next => { Object.assign(window, { check: next }) }, value)
+  await behave('fail')
+  await join(page)
+  const problem = page.getByText('Couldn’t start or restore your guest session.')
+  await expect(problem).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await behave('wait')
+  await join(page)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(problem).toBeVisible()
+  expect(seen.signups).toEqual([])
+  await behave('pass')
+  await join(page)
+  await expect(page).toHaveURL('/lobby/' + lobby.lobbyId)
+})
+
+test('a blocked check script does not hang the page', async ({ page }) => {
+  await hosted(page, { blocked: true })
+  await page.goto('/join#' + token)
+  await join(page)
+  await expect(page.getByText('Couldn’t start or restore your guest session.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Join lobby' })).toBeEnabled()
+})
+
+test('unknown and malformed routes lead home, and test screens do not exist', async ({ page }) => {
+  await hosted(page)
+  for (const path of ['/nowhere', '/lobby/demo', '/match/demo', '/results/1', '/diagnostics/location', '/preview']) {
+    await page.goto(path)
+    await expect(page.getByRole('heading', { name: 'Page not found' }), path).toBeVisible()
+  }
+  await page.getByRole('link', { name: 'Back to home' }).click()
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await expect(page.getByText('Explore the rounds')).toHaveCount(0)
+})
+
+test('a deep link without a guest session says so and never signs up by itself', async ({ page }) => {
+  const { seen } = await hosted(page)
+  for (const screen of ['lobby', 'match', 'results']) {
+    await page.goto(`/${screen}/${lobby.lobbyId}`)
+    await expect(page.getByText('Couldn’t restore your guest session.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Back to home' })).toBeVisible()
+  }
+  expect(seen.signups).toEqual([])
+})
+
+test('a stale match link returns to the lobby', async ({ page }) => {
+  await hosted(page, { signedIn: true })
+  await page.goto('/results/' + lobby.lobbyId.toUpperCase())
+  await expect(page).toHaveURL('/lobby/' + lobby.lobbyId)
+  await expect(page.getByText('Players (3 of 20)')).toBeVisible()
+})
+
+test('home warns while the phone is offline', async ({ page, context }) => {
+  await hosted(page)
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await context.setOffline(true)
+  await expect(page.getByText('You’re offline.')).toBeVisible()
+  await context.setOffline(false)
+  await expect(page.getByText('You’re offline.')).toHaveCount(0)
+})
+
+test('an old browser and an interrupted download get plain explanations', async ({ page }) => {
+  await hosted(page)
+  await page.addInitScript(() => { delete (Crypto.prototype as { randomUUID?: unknown }).randomUUID })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Update your browser' })).toBeVisible()
+
+  const other = await page.context().newPage()
+  await other.route('**/assets/App-*.js', route => route.abort())
+  await other.goto('/join#' + token)
+  await expect(other.getByRole('heading', { name: 'HomieRun didn’t load' })).toBeVisible()
+  expect(other.url()).toMatch(/\/join$/)
+})
