@@ -26,8 +26,11 @@ W00 makes these wire choices for review before downstream work begins.
 W11 creates the real providers once per page in [src/app/game.ts](src/app/game.ts) and passes the same `ports` and `watchLobby` to every screen. A second instance would add a second guest session, sync loop or GPS watch.
 
 - [src/app/screens.tsx](src/app/screens.tsx) maps routes to screens. `/match/:id` and `/results/:id` share one element, so finishing a match does not remount it. Each screen moves to the route that fits the server's phase.
-- `homierun:stopped:<lobbyId>` in `localStorage` records Stop sharing for one lobby. The lobby and match screens both use it through [consent.ts](src/location/consent.ts), and GPS never restarts by itself while it is set.
-- [production-markers.json](ops/production-markers.json) lists text that must never reach a production build. Add an entry with every new diagnostic screen or fixture.
+- `homierun:stopped:<lobbyId>` in `localStorage` records Stop sharing for one lobby. The lobby and match screens both use it through [consent.ts](src/location/consent.ts), and every open tab follows it. GPS never restarts by itself while it is set. Only a tap that shares again may clear it: **Enable location**, **I’m ready** or **Share location again**. A new GPS reading is not consent. When the browser blocks storage or has no room, the record stays in memory for that page through [deviceStore.ts](src/deviceStore.ts).
+- `homierun:last-result` in `sessionStorage` holds the ID of the lobby whose result this tab showed last, and nothing else. Home uses it to offer **See your last results**. It disappears with the tab or when the server no longer has the result.
+- [public/start.js](public/start.js) runs before the app and keeps an invite out of the address bar even when the app cannot load. It leaves the token in memory as `window.homierunInvite`, and `captureInvite()` takes it over and deletes it. Never store or log it.
+- `TransportError` code `SESSION` means that this browser has no guest session. A renewal that fails for lack of signal is `NETWORK`, and the next request tries again. The transport renews a token once half its life is gone.
+- [production-markers.json](ops/production-markers.json) lists text that must never reach a production build. Add an entry with every new diagnostic screen or fixture. The release build also checks its source files with [bundle-modules.mjs](ops/bundle-modules.mjs). It refuses test files and any source of positions other than [the browser provider](src/location/browser.ts).
 
 ## Change procedure
 
