@@ -185,6 +185,33 @@ def check_invites():
                    command(leader, "manage_lobby_v1", action="rotate_invite", lobbyId=lobby_id, settingsVersion=1, **invite()),
                    command(guest(), "join_lobby_v1", name="Late", inviteToken=material["inviteToken"]))
     expect(codes(replies) == ["OK", "INVITE_UNAVAILABLE"] and members(lobby_id) == 1, "Joined on a rotated invite")
+    # Another guest claims the old values while the rotation that drops them is
+    # uncommitted. The unique index lets them through once it commits.
+    leader, lobby_id, material = lobby()
+    rotation = command(leader, "manage_lobby_v1", action="rotate_invite", lobbyId=lobby_id, settingsVersion=1, **invite())
+    claim = command(guest(), "create_lobby_v1", name="Thief", settings=SETTINGS, **material)
+    tag = "w05-" + secrets.token_hex(4)
+    holder, thief = connect(), connect()
+    try:
+        holder.stdin.write(rotation.replace("commit;", ""))
+        holder.stdin.flush()
+        expect(json.loads(holder.stdout.readline())["ok"], "Could not rotate")
+        thief.stdin.write(f"set application_name = '{tag}';\n{claim}")
+        thief.stdin.close()
+        for _ in range(50):
+            if query(f"select count(*) from pg_stat_activity where application_name='{tag}' and wait_event_type='Lock';") == "1":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("The claim did not wait for the rotation")
+        holder.stdin.write("commit;\n")
+        holder.stdin.close()
+        expect(json.loads(thief.stdout.read()).get("code") == "INVITE_UNAVAILABLE", "Reissued an invite during its rotation")
+    finally:
+        for session in (holder, thief):
+            if session.poll() is None:
+                session.terminate()
+            session.wait(timeout=5)
     # Two members try to swap lobbies. Locks taken in one order cannot deadlock.
     first, second = lobby(), lobby()
     replies = race([first[1], second[1]],
