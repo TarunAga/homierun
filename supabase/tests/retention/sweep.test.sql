@@ -49,17 +49,17 @@ select retention_test.started(5, 5000);
 select is(retention_test.pass('advance'), '5', 'Pick up an abandoned match');
 select is(retention_test.status(5), 'finished 12 finished 5 incomplete HIDER_COVERAGE', 'It ends without any client');
 
--- A broken lobby. It has lost its rounds, so advancing it fails.
+-- The oldest lobby is broken. It has lost its rounds, so advancing it fails.
 select clock_test.make_match(k, 3) from generate_series(6, 8) k;
-select retention_test.started(6, 400), retention_test.started(7, 300), retention_test.started(8, 200);
-delete from game.rounds where match_id = (select id from game.matches where lobby_id = clock_test.lobby(6));
+select retention_test.started(6, 200), retention_test.started(7, 300), retention_test.started(8, 320);
+delete from game.rounds where match_id = (select id from game.matches where lobby_id = clock_test.lobby(8));
 create temporary table broken on commit drop as select l::text as l, m::text as m
-  from game.lobbies l join game.matches m on m.lobby_id = l.id where l.id = clock_test.lobby(6);
-select is(retention_test.pass('advance'), '6! 7 8', 'The oldest lobby fails and the others still advance');
-select is(retention_test.status(7) || ', ' || retention_test.status(8), 'playing 12 active 1, playing 12 active 1', 'The others are current');
+  from game.lobbies l join game.matches m on m.lobby_id = l.id where l.id = clock_test.lobby(8);
+select is(retention_test.pass('advance'), '8! 7 6', 'The oldest lobby fails and the others still advance');
+select is(retention_test.status(6) || ', ' || retention_test.status(7), 'playing 12 active 1, playing 12 active 1', 'The others are current');
 select ok(broken.l = l::text and broken.m = m::text, 'The failure is undone')
-  from broken, game.lobbies l join game.matches m on m.lobby_id = l.id where l.id = clock_test.lobby(6);
-select is(retention_test.pass('advance'), '6!', 'The next run tries it once more and moves on');
+  from broken, game.lobbies l join game.matches m on m.lobby_id = l.id where l.id = clock_test.lobby(8);
+select is(retention_test.pass('advance'), '8!', 'The next run tries it once more and moves on');
 
 -- Waiting lobbies close on time and not before.
 select clock_test.make_lobby(k, 3) from generate_series(9, 11) k;
@@ -74,6 +74,6 @@ select ok(l.status = 'cancelled' and l.revision = 11 and l.settings is null and 
     and not exists (select from game.revoked_invites where lobby_id = l.id), 'Closing clears the place and the invite, and frees the guests')
   from game.lobbies l where l.id = clock_test.lobby(10);
 select is(retention_test.pass('expire'), '', 'Closing twice does nothing');
-select is(retention_test.pass('advance', '{6}'), '', 'A waiting lobby is never advanced');
+select is(retention_test.pass('advance', '{8}'), '', 'A waiting lobby is never advanced');
 select * from finish();
 rollback;

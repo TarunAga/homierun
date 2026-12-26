@@ -147,27 +147,30 @@ begin
   return next;
 end $$;
 
--- Retry receipts, throttles and fix IDs expire on their own. Rows in use are
--- left for the next run. Returns the size of the largest batch.
-create function game.purge_rows(p_limit integer) returns integer
+-- Retry receipts, throttles and fix IDs expire on their own. Oldest first, at
+-- most p_limit of each kind. Rows in use are left for the next batch.
+create function game.purge_rows(p_limit integer) returns table (removed integer, more boolean)
 language plpgsql security definer set search_path = '' as $$
 declare
   ts constant timestamptz := clock_timestamp();
-  removed integer;
-  largest integer := 0;
+  batch integer;
 begin
   delete from game.seen_fixes where ctid = any (array(select s.ctid from game.seen_fixes s
     where s.expires_at <= ts order by s.expires_at limit p_limit for update skip locked));
-  get diagnostics removed = row_count;
-  largest := greatest(largest, removed);
+  get diagnostics batch = row_count;
+  removed := batch;
+  more := batch >= p_limit;
   delete from game.request_keys where ctid = any (array(select k.ctid from game.request_keys k
     where k.expires_at <= ts order by k.expires_at limit p_limit for update skip locked));
-  get diagnostics removed = row_count;
-  largest := greatest(largest, removed);
+  get diagnostics batch = row_count;
+  removed := removed + batch;
+  more := more or batch >= p_limit;
   delete from game.rate_buckets where ctid = any (array(select b.ctid from game.rate_buckets b
     where b.resets_at <= ts order by b.resets_at limit p_limit for update skip locked));
-  get diagnostics removed = row_count;
-  return greatest(largest, removed);
+  get diagnostics batch = row_count;
+  removed := removed + batch;
+  more := more or batch >= p_limit;
+  return next;
 end $$;
 
 create function game.record_run(p_job text, p_started timestamptz, p_processed integer, p_failed integer)
@@ -189,6 +192,7 @@ declare
   overdue jsonb;
   positions bigint;
   keys_hour bigint;
+  backlog bigint;
   alerts text[];
 begin
   select jsonb_object_agg(job, jsonb_build_object('lastSuccess', game.wire_time(last_success_at),
@@ -211,15 +215,20 @@ begin
     + (select count(*) from game.exit_evidence where expires_at < late);
   -- Keys last 24 hours, so this counts the ones made in the past hour.
   select count(*) into keys_hour from game.request_keys where expires_at > ts + interval '23 hours';
+  -- Expired rows the purge has not reached. Stop counting at 100,000 of each.
+  backlog := (select count(*) from (select from game.request_keys where expires_at < late limit 100000) k)
+    + (select count(*) from (select from game.seen_fixes where expires_at < late limit 100000) s)
+    + (select count(*) from (select from game.rate_buckets where resets_at < late limit 100000) b);
 
   if overdue ->> 'matches' <> '0' then alerts := alerts || 'MATCHES_OVERDUE'::text; end if;
   if overdue ->> 'waitingLobbies' <> '0' then alerts := alerts || 'LOBBIES_OVERDUE'::text; end if;
   if overdue ->> 'endedLobbies' <> '0' then alerts := alerts || 'RESULTS_NOT_DELETED'::text; end if;
   if positions > 0 then alerts := alerts || 'POSITIONS_NOT_DELETED'::text; end if;
+  if backlog > 0 then alerts := alerts || 'PURGE_BACKLOG'::text; end if;
   if keys_hour > 10000 then alerts := alerts || 'REQUEST_KEYS_GROWING'::text; end if;
 
   return jsonb_build_object('checkedAt', game.wire_time(ts), 'alerts', to_jsonb(alerts), 'jobs', jobs,
-    'overdue', overdue, 'expiredPositions', positions, 'requestKeysLastHour', keys_hour,
+    'overdue', overdue, 'expiredPositions', positions, 'requestKeysLastHour', keys_hour, 'purgeBacklog', backlog,
     'admission', (select jsonb_build_object('open', is_open, 'maxLive', max_live, 'live', game.live_matches())
       from game.admission),
     -- Row counts are the server's own estimates.
@@ -339,16 +348,18 @@ declare
   started constant timestamptz := clock_timestamp();
   done integer := 0;
   failed integer := 0;
-  batch integer;
+  batch record;
 begin
   call game.each_lobby('positions', started, done, failed);
-  call game.each_lobby('delete', started, done, failed);
+  -- Before the lobbies, since deleting one detaches every receipt it still
+  -- has. A large backlog leaves the last part of the run for them.
   loop
-    batch := game.purge_rows(5000);
+    select * into batch from game.purge_rows(5000);
     commit;
-    done := done + batch;
-    exit when batch < 5000 or clock_timestamp() > started + interval '40 seconds';
+    done := done + batch.removed;
+    exit when not batch.more or clock_timestamp() > started + interval '30 seconds';
   end loop;
+  call game.each_lobby('delete', started, done, failed);
   -- pg_cron keeps its run history forever. Its policy limits this to our jobs.
   begin
     delete from cron.job_run_details where start_time < clock_timestamp() - interval '3 days';

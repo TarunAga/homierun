@@ -275,6 +275,24 @@ def check_sweeps(key, guests):
         drop(lobby)
 
 
+def check_backlog():
+    """One guest's worth of a long outage, cleared by a single run."""
+    guest = synthetic(1)[0][0]
+    lobby = waiting(synthetic(3))
+    query(f"""insert into game.guest_activity(guest_id) values ('{guest}');
+      insert into game.request_keys(guest_id, operation, request_id, command_digest, lobby_id, expires_at)
+        select '{guest}', 'stop_tracking_v1', gen_random_uuid(), '\\x01', '{lobby}', now() - interval '3 minutes'
+          + greatest(0, i - 200000) * interval '1 hour' from generate_series(1, 200003) i;""")
+    report = json.loads(one("game.health()"))
+    expect(report["purgeBacklog"] == 100000 and "PURGE_BACKLOG" in report["alerts"], "Health missed the backlog")
+    job("purge")
+    expect(one(f"count(*) from game.request_keys where guest_id = '{guest}'") == "3", "The backlog was not cleared exactly")
+    expect(one("processed >= 200000 and failed = 0 and duration_ms < 30000 from game.job_runs where job = 'purge'") == "t",
+           "The purge fell behind")
+    expect("PURGE_BACKLOG" not in json.loads(one("game.health()"))["alerts"], "The alert did not clear")
+    drop(lobby)
+
+
 def check_admission(key, guests):
     query("select game.set_admission(true, 1);")
     lobbies = [waiting(guests[:3]), waiting(guests[3:6])]
@@ -351,6 +369,7 @@ def check_guests(key, guests):
             queued("join_lobby_v1")
             job("guests")
             expect(exists(guest), "Cleanup deleted a guest who was joining")
+            expect(one("processed + failed from game.job_runs where job = 'guests'") == "0", "Cleanup did not skip a busy guest")
         expect(request.finish()[0]["ok"], "The join failed")
         age(guest)
         job("guests")
@@ -371,6 +390,27 @@ def check_guests(key, guests):
         expect(one(f"count(*) from game.guest_activity where guest_id = '{guest[0]}'") == "0", "The deleted guest came back")
     expect(one(f"count(*) from game.members where lobby_id = '{target}'") == "5", "Unexpected roster")
     drop(target)
+
+    # A guest returns after cleanup listed them, while it is busy with another.
+    first, second = signup(key), signup(key)
+    age(first)
+    age(second)
+    request = Background()
+    query(f"""create function public.w10_probe() returns trigger language plpgsql as $$ begin perform pg_sleep(3); return old; end $$;
+      create trigger w10_probe before delete on auth.users for each row when (old.id = '{first[0]}') execute function public.w10_probe();""")
+    try:
+        request.start(lambda: job("guests") or True)
+        for _ in range(40):
+            if one("count(*) from pg_stat_activity where wait_event = 'PgSleep' and usename = 'homierun_jobs'") == "1":
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Cleanup did not reach the first guest")
+        expect(rpc(key, second, "resume_v1")["code"] == "NOT_MEMBER", "A returning guest was refused")
+        request.finish()
+    finally:
+        query("drop trigger w10_probe on auth.users; drop function public.w10_probe();")
+    expect(exists(second) and not exists(first), "Cleanup deleted a guest who had just returned")
 
     # An open page that only refreshes its session is still active.
     guest = signup(key)
@@ -403,6 +443,8 @@ def main():
         guests = [signup(key) for _ in range(6)]
         check_sweeps(key, guests)
         print("PASS: two sweeps, a sweep against a heartbeat, a match cancel and a lobby cancel, in both orders")
+        check_backlog()
+        print("PASS: one run clears 200,000 expired receipts and health reports them")
         check_admission(key, guests)
         print("PASS: two starts for one slot, retries while full and closed, the switch against a start in both orders")
         check_guests(key, guests)

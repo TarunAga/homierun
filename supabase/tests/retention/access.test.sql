@@ -90,7 +90,12 @@ select is(pg_temp.probe(change), alerts, change) from (values
   ('update game.pair_evidence set expires_at = now() - interval ''121 seconds''', 'POSITIONS_NOT_DELETED'),
   ('update game.exit_evidence set expires_at = now() - interval ''121 seconds''', 'POSITIONS_NOT_DELETED'),
   ('insert into game.request_keys(guest_id, operation, request_id, command_digest, expires_at) values ('''
-    || clock_test.guest(1, 1) || ''', ''stop_tracking_v1'', gen_random_uuid(), ''\x01'', now() + interval ''24 hours'')', 'REQUEST_KEYS_GROWING')
+    || clock_test.guest(1, 1) || ''', ''stop_tracking_v1'', gen_random_uuid(), ''\x01'', now() + interval ''24 hours'')', 'REQUEST_KEYS_GROWING'),
+  ('update game.request_keys set expires_at = now() - interval ''110 seconds''', 'none'),
+  ('update game.request_keys set expires_at = now() - interval ''121 seconds''', 'PURGE_BACKLOG'),
+  ('insert into game.seen_fixes values (''' || clock_test.lobby(1) || ''', ''' || clock_test.seat(1, 1)
+    || ''', gen_random_uuid(), now() - interval ''121 seconds'')', 'PURGE_BACKLOG'),
+  ('insert into game.rate_buckets values (''' || clock_test.guest(1, 1) || ''', ''probe'', now() - interval ''121 seconds'', 1)', 'PURGE_BACKLOG')
 ) v(change, alerts);
 
 -- Aggregates only, with players, positions and roles in the tables.

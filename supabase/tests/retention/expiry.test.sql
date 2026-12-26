@@ -48,12 +48,12 @@ insert into game.rate_buckets(guest_id, operation, resets_at, hits)
   select clock_test.guest(1, 1), 'probe ' || s, clock_timestamp() + s * interval '1 second', 1 from unnest(array[-1, -0.001, 5]) s;
 create function pg_temp.kept() returns text language sql volatile return concat_ws(' ', (select count(*) from game.seen_fixes),
   (select count(*) from game.request_keys), (select count(*) from game.rate_buckets));
-select is(retention_test.as_jobs('select game.purge_rows(2)'), '2', 'A batch is bounded');
+select is(retention_test.as_jobs('select game.purge_rows(2)'), '(6,t)', 'A batch is bounded for each kind');
 select is(pg_temp.kept(), '3 4 1', 'At most two rows of each kind went');
 select is((select count(*) from game.request_keys where expires_at < clock_timestamp() - interval '30 seconds'), 0::bigint, 'Oldest first');
-select is(retention_test.as_jobs('select game.purge_rows(100)'), '2', 'The rest follows');
+select is(retention_test.as_jobs('select game.purge_rows(3)'), '(3,f)', 'The rest follows');
 select is(pg_temp.kept(), '2 2 1', 'Unexpired rows of every kind stay');
-select is(retention_test.as_jobs('select game.purge_rows(100)'), '0', 'Then there is nothing left');
+select is(retention_test.as_jobs('select game.purge_rows(3)'), '(0,f)', 'Then there is nothing left');
 select ok(not exists (select from game.seen_fixes where expires_at < clock_timestamp()) and not exists (
   select from game.request_keys where expires_at < clock_timestamp()), 'Nothing expired survives');
 

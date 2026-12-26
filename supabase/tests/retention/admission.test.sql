@@ -58,6 +58,7 @@ select pg_temp.full_up(pg_temp.go(5), 'Nothing starts until enough have ended');
 
 -- Closing.
 select is(a::text, '(f,1)', 'Close and keep the limit') from game.set_admission(false) a;
+select is(a::text, '(f,1)', 'Changing the limit does not reopen') from game.set_admission(p_max_live => 1) a;
 select game.cancel(clock_test.lobby(4), clock_timestamp(), 'PROBE');
 select retention_test.started(2, 31);
 select is(retention_test.pass('advance'), '2', 'A running match continues when admission closes');
