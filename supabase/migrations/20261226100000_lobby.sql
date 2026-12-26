@@ -2,6 +2,18 @@
 -- as homierun_engine. W06 owns wire_time, reply, advance and cancel, which are
 -- only called from PL/pgSQL bodies so this migration also applies alone.
 grant create on schema game, api to homierun_engine;
+
+-- Digests of invites that a lobby has given up. They stay refused everywhere
+-- until that lobby ends, so an old link can never work again.
+create table game.revoked_invites (
+  digest bytea primary key,
+  lobby_id uuid not null references game.lobbies on delete cascade
+);
+create index revoked_invites_lobby on game.revoked_invites(lobby_id);
+alter table game.revoked_invites enable row level security;
+alter table game.revoked_invites force row level security;
+create policy engine_access on game.revoked_invites to homierun_engine using (true) with check (true);
+grant select, insert, delete on game.revoked_invites to homierun_engine;
 set role homierun_engine;
 
 -- ---------------------------------------------------------------------------
@@ -480,6 +492,30 @@ create function game.invite_digest(p_kind text, p_secret text) returns bytea
 language sql set search_path = ''
 return game.command_digest(jsonb_build_object(p_kind, p_secret));
 
+-- A trigger on lobbies, so every path that drops an invite is covered,
+-- including the start and end of a match.
+create function game.remember_invite() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  if new.status in ('finished', 'cancelled') then
+    delete from game.revoked_invites where lobby_id = new.id;
+  else
+    insert into game.revoked_invites(digest, lobby_id)
+      select digest, new.id from unnest(array[old.invite_digest, old.code_digest]) as digest
+      where digest is not null on conflict do nothing;
+  end if;
+  return null;
+end $$;
+
+-- Call after storing new digests. Any wait on the unique indexes is over by
+-- then, so this also sees an invite revoked in the meantime.
+create function game.refuse_revoked(p_token bytea, p_code bytea) returns void
+language plpgsql set search_path = '' as $$
+begin
+  if exists (select from game.revoked_invites where digest in (p_token, p_code))
+    then perform game.reject('INVITE_UNAVAILABLE'); end if;
+end $$;
+
 create function game.resolve_invite(p_command jsonb) returns uuid
 language plpgsql set search_path = '' as $$
 declare
@@ -495,6 +531,8 @@ language plpgsql set search_path = '' as $$
 declare
   new_lobby constant uuid := gen_random_uuid();
   new_seat constant uuid := gen_random_uuid();
+  token constant bytea := game.invite_digest('inviteToken', p_command ->> 'inviteToken');
+  code constant bytea := game.invite_digest('joinCode', p_command ->> 'joinCode');
 begin
   if exists (select from game.members where guest_id = game.actor() and participating)
     then perform game.reject('FORBIDDEN'); end if;
@@ -502,9 +540,8 @@ begin
     then perform game.reject('INVALID_INPUT'); end if;
   insert into game.lobbies(id, leader_seat_id, settings, revision, invite_digest, code_digest,
     created_at, last_active_at, expires_at)
-  values (new_lobby, new_seat, p_command -> 'settings', 1,
-    game.invite_digest('inviteToken', p_command ->> 'inviteToken'),
-    game.invite_digest('joinCode', p_command ->> 'joinCode'), p_now, p_now, p_now + interval '30 minutes');
+  values (new_lobby, new_seat, p_command -> 'settings', 1, token, code, p_now, p_now, p_now + interval '30 minutes');
+  perform game.refuse_revoked(token, code);
   insert into game.members(lobby_id, seat_id, guest_id, nickname, heartbeat_at)
   values (new_lobby, new_seat, game.actor(), p_command ->> 'name', p_now);
   perform game.bind_request('create_lobby_v1', p_command, new_lobby);
@@ -571,10 +608,9 @@ begin
     when 'rotate_invite' then
       token := game.invite_digest('inviteToken', p_command ->> 'inviteToken');
       code := game.invite_digest('joinCode', p_command ->> 'joinCode');
-      -- Treat reused material like a collision, so an old link cannot survive.
-      if token = lobby.invite_digest or code = lobby.code_digest
-        then perform game.reject('INVITE_UNAVAILABLE'); end if;
       update game.lobbies set invite_digest = token, code_digest = code where id = lobby.id;
+      -- The current values are revoked by now, so repeating either is refused.
+      perform game.refuse_revoked(token, code);
     when 'remove_member' then
       delete from game.members where lobby_id = lobby.id and seat_id = target;
       update game.lobbies set invite_digest = null, code_digest = null where id = lobby.id;
@@ -783,6 +819,9 @@ create function api.set_ready_v1(input jsonb) returns jsonb language sql securit
   set search_path = '' return game.set_ready_v1(input);
 
 set role postgres;
+create trigger remember_invite after update on game.lobbies for each row
+  when (old.invite_digest is distinct from new.invite_digest or old.code_digest is distinct from new.code_digest
+    or old.status is distinct from new.status) execute function game.remember_invite();
 revoke create on schema game, api from homierun_engine;
 grant execute on function
   game.create_lobby_v1(jsonb), api.create_lobby_v1(jsonb),

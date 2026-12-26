@@ -81,12 +81,21 @@ select is(pg_temp.code(pg_temp.rpc(3, 'join_lobby_v1', pg_temp.join_input('Guest
 select is(pg_temp.rpc(3, 'join_lobby_v1', input), '{"ok":false,"code":"NOT_MEMBER"}', 'Replaying an old join gives a removed member nothing') from rejoin;
 select is(pg_temp.code(pg_temp.act(1, 'remove_member', jsonb_build_object('targetSeatId', seat, 'requestId', request))), 'OK', 'Retry the removal') from removed;
 
+select is(pg_temp.act(1, 'rotate_invite', patch), '{"ok":false,"code":"INVITE_UNAVAILABLE"}', 'Never reissue ' || label)
+  from (values (pg_temp.invite(2), 'a revoked invite'), (pg_temp.invite(3) || (pg_temp.invite(2) - 'joinCode'), 'a revoked token'),
+    (pg_temp.invite(3) || (pg_temp.invite(2) - 'inviteToken'), 'a revoked code'), (pg_temp.invite(1), 'an invite from before a rotation')) t(patch, label);
+select is(pg_temp.code(pg_temp.rpc(3, 'create_lobby_v1', pg_temp.create_input('Guest 3', 2))), 'INVITE_UNAVAILABLE',
+  'A revoked link cannot be made to open another lobby');
+select results_eq('select digest from game.revoked_invites where lobby_id = pg_temp.a() order by digest', $$select game.invite_digest(kind, value)
+  from unnest(array[1, 2]) i cross join lateral jsonb_each_text(pg_temp.invite(i)) as t(kind, value) order by 1$$, 'Remember digests only');
+
 -- Transfer
 select is(pg_temp.code(pg_temp.act(1, 'rotate_invite', pg_temp.invite(3))), 'OK', 'Issue a new invite after removal');
 create temporary table transfer on commit drop as
   select jsonb_build_object('requestId', gen_random_uuid(), 'targetSeatId', pg_temp.seat(pg_temp.a(), 2)) as patch;
 select is(pg_temp.act(1, 'transfer_leader', patch) #>> '{snapshot,leaderSeatId}', patch ->> 'targetSeatId', 'Transfer leadership') from transfer;
 select is(pg_temp.code(pg_temp.rpc(7, 'join_lobby_v1', pg_temp.join_input('Hazel', 3))), 'INVITE_UNAVAILABLE', 'Transfer revokes the invite');
+select is(pg_temp.code(pg_temp.act(2, 'rotate_invite', pg_temp.invite(3))), 'INVITE_UNAVAILABLE', 'The new leader cannot reissue it either');
 select is(pg_temp.code(pg_temp.act(1, 'transfer_leader', patch)), 'OK', 'The old leader may retry the transfer') from transfer;
 select is(pg_temp.code(pg_temp.act(1, 'cancel')), 'FORBIDDEN', 'The old leader has no leader rights');
 select is(pg_temp.code(pg_temp.act(2, 'rotate_invite', pg_temp.invite(4))), 'OK', 'The new leader issues an invite');
@@ -110,6 +119,7 @@ select is(pg_temp.act(2, 'cancel', patch) - 'serverNow', '{"ok":true,"deadline":
 select ok(l.status = 'cancelled' and l.settings is null and l.invite_digest is null and l.revision > live.revision
   and not exists (select from game.members where lobby_id = l.id and participating), 'Purge settings and release every guest')
   from game.lobbies l, live where l.id = pg_temp.a();
+select is_empty('select * from game.revoked_invites where lobby_id = pg_temp.a()', 'Purge revoked digests with the settings');
 select is(pg_temp.act(2, 'cancel', patch) - 'serverNow', '{"ok":true,"deadline":null,"revision":null,"tracking":null,"snapshot":null}',
   'Retry cancelling') from cancelling;
 select is(pg_temp.act(2, 'cancel', '{"settingsVersion":2}') ->> 'code', 'PHASE_CHANGED', 'A closed lobby takes no commands');
@@ -141,6 +151,7 @@ select is(l.status, 'cancelled', 'The due expiry commits with the error') from g
 
 create temporary table c on commit drop as select pg_temp.lobby(11, 23, 24, 25) as id;
 select pg_temp.start(id) from c;
+select is(count(*), 2::bigint, 'Starting revokes the invite') from game.revoked_invites r join c on r.lobby_id = c.id;
 select is(pg_temp.code(pg_temp.manage(id, 23, action, patch)), 'PHASE_CHANGED', 'No ' || action || ' during play') from c cross join lateral (values
   ('replace_settings', jsonb_build_object('settings', pg_temp.settings())), ('rotate_invite', pg_temp.invite(12)),
   ('remove_member', jsonb_build_object('targetSeatId', pg_temp.seat(c.id, 24))),

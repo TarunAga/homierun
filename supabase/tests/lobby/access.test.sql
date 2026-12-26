@@ -55,8 +55,11 @@ select ok(p.proowner = 'homierun_engine'::regrole and p.proconfig @> array['sear
   and p.prosecdef = (p.proname ~ '_v1$') and has_function_privilege('authenticated', p.oid, 'execute') = (p.proname ~ '_v1$'),
   'Owner, search path and grants: ' || p.proname) from pg_proc p where p.pronamespace = 'game'::regnamespace
   and p.proname = any (array['failure', 'normalize_settings', 'zone_schedule', 'ready_to_start', 'find_lobby', 'run_command',
-    'create_lobby', 'join_lobby', 'manage_lobby', 'set_ready', 'preview_zones', 'replay', 'local_outline', 'perimeter_margin',
+    'create_lobby', 'join_lobby', 'manage_lobby', 'set_ready', 'preview_zones', 'replay', 'local_outline', 'perimeter_margin', 'remember_invite',
     'create_lobby_v1', 'join_lobby_v1', 'manage_lobby_v1', 'preview_zones_v1', 'set_ready_v1']);
+select ok(relrowsecurity and relforcerowsecurity and not has_table_privilege('authenticated', oid, 'select,insert,update,delete')
+  and not has_table_privilege('anon', oid, 'select,insert,update,delete'), 'Revoked invites stay private')
+  from pg_class where oid = 'game.revoked_invites'::regclass;
 select ok(not has_schema_privilege('homierun_engine', schema, 'create'), 'The engine cannot add functions to ' || schema)
   from unnest(array['game', 'api']) schema;
 select * from finish();
