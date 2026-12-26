@@ -110,3 +110,13 @@ begin
     case when seat_id = leader_seat_id then 'tagger' else 'hider' end
     from game.members join game.lobbies l on l.id = lobby_id where lobby_id = p_lobby;
 end $$;
+
+-- A preflight reading, by default one second old at the centre.
+create function pg_temp.fix(p_patch jsonb default '{}', p_age interval default '1 second') returns jsonb language sql as $$
+  select jsonb_build_object('fixId', gen_random_uuid(), 'lat', 0, 'lng', 0, 'accuracyM', 6, 'capturedAt',
+    to_char((clock_timestamp() - p_age) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) || p_patch $$;
+create function pg_temp.ready(p_lobby uuid, p_guest integer, p_fix jsonb, p_patch jsonb default '{}')
+returns jsonb language sql as $$
+  select pg_temp.rpc(p_guest, 'set_ready_v1', jsonb_build_object('requestId', gen_random_uuid(), 'lobbyId', p_lobby,
+    'settingsVersion', coalesce((select settings_version from game.lobbies where id = p_lobby), 1), 'ready', p_fix is not null)
+    || case when p_fix is null then '{}' else jsonb_build_object('fix', p_fix) end || p_patch) $$;

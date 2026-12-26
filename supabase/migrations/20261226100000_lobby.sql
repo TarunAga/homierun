@@ -388,6 +388,19 @@ begin
     'action', p_input -> 'action'));
 end $$;
 
+create function game.parse_ready(p_input jsonb) returns jsonb
+language sql immutable set search_path = ''
+return case when p_input -> 'ready' = to_jsonb(game.has_keys(p_input,
+    '{requestId,lobbyId,settingsVersion,ready,fix}'))
+    and game.has_keys(p_input, '{requestId,lobbyId,settingsVersion,ready}', '{fix}')
+  then game.complete(jsonb_build_object(
+    'requestId', game.wire_uuid(p_input -> 'requestId'),
+    'lobbyId', game.wire_uuid(p_input -> 'lobbyId'),
+    'settingsVersion', game.wire_integer(p_input -> 'settingsVersion', 0, 9007199254740991),
+    'ready', p_input -> 'ready')
+    || case when p_input ? 'fix' then jsonb_build_object('fix', game.normalize_fix(p_input -> 'fix'))
+      else '{}' end) end;
+
 create function game.parse_command(p_operation text, p_input jsonb) returns jsonb
 language plpgsql immutable set search_path = '' as $$
 begin
@@ -397,7 +410,8 @@ begin
     when 'create_lobby_v1' then game.parse_create(p_input)
     when 'join_lobby_v1' then game.parse_join(p_input)
     when 'preview_zones_v1' then game.parse_preview(p_input)
-    when 'manage_lobby_v1' then game.parse_manage(p_input) end;
+    when 'manage_lobby_v1' then game.parse_manage(p_input)
+    when 'set_ready_v1' then game.parse_ready(p_input) end;
 exception when data_exception then return null;
 end $$;
 
@@ -588,6 +602,84 @@ begin
   return game.reply(lobby.id, p_seat_id, p_now);
 end $$;
 
+-- Preflight. The whole uncertainty circle must lie inside the first zone.
+-- Coordinates are checked and discarded.
+create function game.preflight_passes(p_settings jsonb, p_fix jsonb, p_now timestamptz) returns boolean
+language plpgsql set search_path = '' as $$
+declare
+  accuracy constant float8 := p_fix ->> 'accuracyM';
+  captured constant timestamptz := p_fix ->> 'capturedAt';
+  lat constant float8 := p_fix ->> 'lat';
+  lng constant float8 := p_fix ->> 'lng';
+begin
+  return captured between p_now - interval '10 seconds' and p_now + interval '2 seconds'
+    and accuracy <= least(15, (p_settings ->> 'catchM')::float8 / 2)
+    and accuracy + gis.st_distance(gis.st_point(lng, lat, 4326)::gis.geography, gis.st_point(
+      (p_settings #>> '{center,lng}')::float8, (p_settings #>> '{center,lat}')::float8, 4326)::gis.geography)
+      <= (p_settings ->> 'startRadiusM')::float8
+    and (p_settings -> 'parkOutline' = 'null'
+      or coalesce(game.perimeter_margin(p_settings, lat, lng) >= accuracy, false));
+end $$;
+
+create function game.set_ready(p_command jsonb, p_seat_id uuid, p_now timestamptz) returns jsonb
+language plpgsql set search_path = '' as $$
+declare
+  lobby game.lobbies;
+  player game.members;
+  fix constant jsonb := p_command -> 'fix';
+  captured constant timestamptz := fix ->> 'capturedAt';
+  ready constant boolean := p_command -> 'ready';
+begin
+  if p_seat_id is null then perform game.reject('NOT_MEMBER'); end if;
+  select * into strict lobby from game.lobbies where id = (p_command ->> 'lobbyId')::uuid;
+  select * into strict player from game.members where lobby_id = lobby.id and seat_id = p_seat_id;
+  if lobby.status <> 'waiting' then perform game.reject('PHASE_CHANGED'); end if;
+  if (p_command ->> 'settingsVersion')::bigint <> lobby.settings_version
+    then perform game.reject('STALE_VERSION'); end if;
+
+  if not ready then
+    update game.members set ready_version = null, ready_fix_at = null
+      where lobby_id = lobby.id and seat_id = p_seat_id;
+  else
+    -- Refuse anything older than the last reading or a withdrawal.
+    if not game.preflight_passes(lobby.settings, fix, p_now) or captured < player.capture_watermark
+      or captured <= player.withdrawn_at then perform game.reject('NOT_READY'); end if;
+    insert into game.seen_fixes(lobby_id, seat_id, fix_id, expires_at)
+      values (lobby.id, p_seat_id, (fix ->> 'fixId')::uuid, p_now + interval '1 minute') on conflict do nothing;
+    -- The first receipt counts from now. Sending a known reading again, for
+    -- example after a settings change, cannot outlive its own capture.
+    update game.members set ready_version = lobby.settings_version,
+      ready_fix_at = case when found then p_now
+        else greatest(player.ready_fix_at, least(p_now, captured)) end,
+      capture_watermark = captured, withdrawn_at = null
+      where lobby_id = lobby.id and seat_id = p_seat_id;
+  end if;
+  perform game.bind_request('set_ready_v1', p_command, lobby.id);
+  perform game.touch_lobby(lobby.id, p_seat_id, p_now,
+    ready <> (player.ready_version is not distinct from lobby.settings_version));
+  return game.reply(lobby.id, p_seat_id, p_now);
+end $$;
+
+-- Start validation for W06, which holds the lobby lock.
+create function game.ready_to_start(p_lobby_id uuid, p_now timestamptz) returns boolean
+language sql stable set search_path = ''
+return exists (select from game.lobbies l cross join lateral (
+    select count(*) as players, bool_and(coalesce(m.participating and m.ready_version = l.settings_version
+      and m.ready_fix_at >= p_now - interval '10 seconds', false)) as ready
+    from game.members m where m.lobby_id = l.id) as roster
+  where l.id = p_lobby_id and l.status = 'waiting' and roster.ready
+    and roster.players between 3 and 20 and (l.settings ->> 'taggerCount')::integer < roster.players);
+
+-- Membership for resume. Results stay readable until they expire.
+create function game.find_lobby(p_lobby_id uuid default null) returns table (lobby_id uuid, seat_id uuid)
+language sql stable set search_path = ''
+begin atomic
+  select m.lobby_id, m.seat_id from game.members m join game.lobbies l on l.id = m.lobby_id
+  where m.guest_id = game.actor() and l.id = coalesce(p_lobby_id, l.id)
+    and (l.status = 'playing' or l.expires_at > clock_timestamp())
+    and (m.participating or (p_lobby_id is not null and l.status in ('finished', 'cancelled')));
+end;
+
 -- An identical retry returns the original lobby as it is now. Only the guest
 -- who left or cancelled can reach that claim, and gets the same bare receipt.
 create function game.replay(p_operation text, p_command jsonb) returns jsonb
@@ -648,7 +740,8 @@ begin
     return case p_operation
       when 'create_lobby_v1' then game.create_lobby(command, ts)
       when 'join_lobby_v1' then game.join_lobby(command, target, ts)
-      when 'manage_lobby_v1' then game.manage_lobby(command, seat, ts) end;
+      when 'manage_lobby_v1' then game.manage_lobby(command, seat, ts)
+      when 'set_ready_v1' then game.set_ready(command, seat, ts) end;
   exception
     when sqlstate 'HR001' then return game.failure(sqlerrm);
     when unique_violation then
@@ -688,6 +781,10 @@ create function game.manage_lobby_v1(input jsonb) returns jsonb language sql sec
   set search_path = '' return game.run_command('manage_lobby_v1', input);
 create function api.manage_lobby_v1(input jsonb) returns jsonb language sql security invoker
   set search_path = '' return game.manage_lobby_v1(input);
+create function game.set_ready_v1(input jsonb) returns jsonb language sql security definer
+  set search_path = '' return game.run_command('set_ready_v1', input);
+create function api.set_ready_v1(input jsonb) returns jsonb language sql security invoker
+  set search_path = '' return game.set_ready_v1(input);
 
 set role postgres;
 revoke create on schema game, api from homierun_engine;
@@ -695,5 +792,6 @@ grant execute on function
   game.create_lobby_v1(jsonb), api.create_lobby_v1(jsonb),
   game.join_lobby_v1(jsonb), api.join_lobby_v1(jsonb),
   game.preview_zones_v1(jsonb), api.preview_zones_v1(jsonb),
-  game.manage_lobby_v1(jsonb), api.manage_lobby_v1(jsonb)
+  game.manage_lobby_v1(jsonb), api.manage_lobby_v1(jsonb),
+  game.set_ready_v1(jsonb), api.set_ready_v1(jsonb)
 to authenticated;
