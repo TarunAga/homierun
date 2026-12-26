@@ -37,7 +37,7 @@ export function ringBounds(ring: LngLat[]): [LngLat, LngLat] {
   return [[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]]
 }
 
-function distanceM(from: Point, to: Point) {
+export function distanceM(from: Point, to: Point) {
   const dLat = (to.lat - from.lat) * radians
   const dLng = normalizeLng(to.lng - from.lng) * radians
   const separation = Math.sin(dLat / 2) ** 2

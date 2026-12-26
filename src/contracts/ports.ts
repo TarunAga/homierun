@@ -24,6 +24,8 @@ export interface MapView {
     current: Zone
     next: Zone | null
     position: Pick<Fix, 'lat' | 'lng' | 'accuracyM'> | null
+    /** Mystery boxes to mark. */
+    boxes?: { lat: number, lng: number }[] | undefined
   }): void
   pause(): void
   resume(): void
@@ -33,7 +35,8 @@ export interface MapView {
 export interface GamePorts {
   transport: Transport
   location: LocationProvider
-  wakeLock: WakeLock
+  /** Null when the browser has no screen wake lock. */
+  wakeLock: WakeLock | null
   mountMap(element: HTMLElement): MapView
   nowMs(): number
 }

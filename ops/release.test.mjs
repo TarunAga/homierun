@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { checkModules } from './bundle-modules.mjs'
 import { checkDatabaseUrl, releaseConfig } from './release-config.mjs'
 import { pendingMigrations } from './migrations.mjs'
 import { smoke } from './smoke.mjs'
@@ -75,6 +76,38 @@ test('requires matching chronological migration history', () => {
   assert.throws(() => pendingMigrations(output({ local: '', remote: first }), []))
   assert.throws(() => pendingMigrations(output({ ...applied, remote: '' }, { ...pending, remote: second }), [first, second]))
   assert.throws(() => pendingMigrations(output(), [first]))
+})
+
+test('a build takes positions only from the browser', async () => {
+  const wiring = await readFile('src/app/game.ts', 'utf8')
+  const files = ['src/app/game.ts', 'src/location/browser.ts', 'src/contracts/inputs.ts']
+  const check = (sources = {}, options = {}) => checkModules([...new Set([...files, ...Object.keys(sources)])], {
+    ...options, read: async file => sources[file] ?? readFile(file, 'utf8'),
+  })
+  const real = 'location: createBrowserLocationProvider(),'
+  assert.ok(wiring.includes(real))
+  assert.deepEqual(await check(), [])
+
+  const simulated = value => ({ 'src/app/game.ts': wiring.replace(real, value) })
+  for (const sources of [
+    // Chosen by a link, a build variable or a later line.
+    simulated("location: new URLSearchParams(location.search).has('gps') ? createWalk() : createBrowserLocationProvider(),"),
+    simulated('location: import.meta.env.VITE_WALK ? createWalk() : createBrowserLocationProvider(),'),
+    simulated('location: createWalk(),'),
+    simulated(`${real}\n    ...(walk && { location: walk }),`),
+    { 'src/app/game.ts': wiring.replace('../location/browser', './walk') },
+    // Added elsewhere, as a provider or in place of the browser's own.
+    { 'src/lobby/walk.ts': 'export const walk = { start(fix) { fix({ fixId: crypto.randomUUID(), lat: 0, lng: 0 }) } }' },
+    { 'src/app/walk.ts': "Object.defineProperty(navigator, 'geolocation', { value: walk })" },
+    { 'tests/fixtures/time.ts': '' },
+    { 'src/app/Preview.tsx': '' },
+  ]) {
+    assert.notDeepEqual(await check(sources), [], Object.values(sources)[0])
+    assert.notDeepEqual(await check(sources, { staging: true }), [])
+  }
+  assert.notDeepEqual(await checkModules(['src/app/game.ts']), [])
+  assert.notDeepEqual(await check({ 'src/location/LocationDiagnostics.tsx': '' }), [])
+  assert.deepEqual(await check({ 'src/location/LocationDiagnostics.tsx': '' }, { staging: true }), [])
 })
 
 test('protected deployment credentials are rejected before building', () => {

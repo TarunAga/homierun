@@ -7,4 +7,5 @@ export default [
   js.configs.recommended,
   ...ts.configs.recommended,
   { languageOptions: { globals: globals.node } },
+  { files: ['public/**'], languageOptions: { globals: globals.browser, ecmaVersion: 5, sourceType: 'script' } },
 ]

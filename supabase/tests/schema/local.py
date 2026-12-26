@@ -7,13 +7,16 @@ import json
 import subprocess
 import sys
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import uuid
+from pathlib import Path
 
 CLI = sys.argv[1] if len(sys.argv) > 1 else "supabase"
-BASE = "http://127.0.0.1:54421"
-DB = ["docker", "exec", "-i", "supabase_db_homierun-w01",
+CONFIG = tomllib.loads((Path(__file__).resolve().parents[2] / "config.toml").read_text(encoding="utf-8"))
+BASE = f"http://127.0.0.1:{CONFIG['api']['port']}"
+DB = ["docker", "exec", "-i", f"supabase_db_{CONFIG['project_id']}",
       "psql", "-U", "postgres", "-d", "postgres", "-XqAt", "-v", "ON_ERROR_STOP=1"]
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -102,7 +105,7 @@ def check_lock(lobby, actor):
 
 def main():
     config = json.loads(subprocess.check_output([CLI, "status", "-o", "json"], text=True))
-    expect(config.get("API_URL") == BASE, "Run against the isolated W01 stack only")
+    expect(config.get("API_URL") == BASE, "Run against this checkout's local stack only")
     key = config.get("PUBLISHABLE_KEY") or config["ANON_KEY"]
     lobby, seat = uuid.uuid4(), uuid.uuid4()
     guests = []

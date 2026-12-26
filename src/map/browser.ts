@@ -14,7 +14,7 @@ const attribution = '<a href="https://www.maptiler.com/copyright/">© MapTiler</
 const sourceId = 'homierun-position-and-zones'
 const layerIds = {
   outside: 'homierun-outside', current: 'homierun-current', next: 'homierun-next',
-  accuracy: 'homierun-accuracy', position: 'homierun-position',
+  accuracy: 'homierun-accuracy', boxes: 'homierun-boxes', position: 'homierun-position',
 }
 type Ring = ReturnType<typeof circleRing>
 
@@ -44,21 +44,20 @@ function mapData(frame: MapFrame): Parameters<GeoJSONSource['setData']>[0] {
     geometry: { type: 'Polygon' as const, coordinates },
   })
   const { position } = frame
+  const dot = (kind: string, { lat, lng }: MapFrame['center']) => ({
+    type: 'Feature' as const, properties: { kind },
+    geometry: { type: 'Point' as const, coordinates: [unwrapLng(lng, frame.center.lng), lat] },
+  })
   return {
     type: 'FeatureCollection',
     features: [
       area('outside', [outer, signedArea < 0 ? current : [...current].reverse()]),
       outline('current', current),
       ...(frame.next ? [outline('next', zoneRing(frame.center, frame.next))] : []),
+      ...(frame.boxes ?? []).map(box => dot('box', box)),
       ...(position ? [
         area('accuracy', [circleRing(position, position.accuracyM, frame.center.lng).reverse()]),
-        {
-          type: 'Feature' as const, properties: { kind: 'position' },
-          geometry: {
-            type: 'Point' as const,
-            coordinates: [unwrapLng(position.lng, frame.center.lng), position.lat],
-          },
-        },
+        dot('position', position),
       ] : []),
     ],
   }
@@ -81,6 +80,10 @@ function addZones(map: Map, frame: MapFrame) {
   map.addLayer({
     id: layerIds.accuracy, type: 'fill', source: sourceId, filter: ['==', ['get', 'kind'], 'accuracy'],
     paint: { 'fill-color': '#167bd0', 'fill-opacity': 0.28, 'fill-outline-color': '#004d89' },
+  })
+  map.addLayer({
+    id: layerIds.boxes, type: 'circle', source: sourceId, filter: ['==', ['get', 'kind'], 'box'],
+    paint: { 'circle-color': '#ffd45c', 'circle-radius': 9, 'circle-stroke-color': '#102922', 'circle-stroke-width': 3 },
   })
   map.addLayer({
     id: layerIds.position, type: 'circle', source: sourceId, filter: ['==', ['get', 'kind'], 'position'],

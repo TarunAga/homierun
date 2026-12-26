@@ -88,12 +88,37 @@ export const snapshotSchema = z.union([
 
 export type Snapshot = z.infer<typeof snapshotSchema>
 
+// The caller's own mystery box. Before the reveal it says only whether there is one.
+const sealedBoxes = z.strictObject({
+  own: z.strictObject({ state: z.enum(['none', 'held']) }),
+})
+const until = timestampSchema.nullable()
+const open = { state: z.literal('open') }
+const openBoxes = z.strictObject({
+  own: z.union([
+    z.strictObject({ state: z.literal('none') }),
+    z.strictObject({ ...open, power: z.literal('shield'), usedOn: uuidSchema.nullable(), safeUntil: until }),
+    z.strictObject({ ...open, power: z.literal('danger'), near: z.boolean() }),
+    z.strictObject({
+      ...open, power: z.literal('sonar'),
+      /** Counts up with every new answer. Null until the first one of the round. */
+      pulse: z.int().positive().nullable(),
+      withinM: z.union([z.literal(50), z.literal(100), z.literal(200)]).nullable(),
+    }),
+  ]),
+  /** Hiders whose shields just stopped a catch by the caller. */
+  blockedBy: z.array(z.strictObject({ seatId: uuidSchema, safeUntil: timestampSchema })).min(1).optional(),
+})
+export type Boxes = z.infer<typeof sealedBoxes> | z.infer<typeof openBoxes>
+
 const ok = { ok: z.literal(true), serverNow: timestampSchema }
 const update = {
   ...ok,
   revision,
   deadline: timestampSchema.nullable(),
   tracking: z.enum(['good', 'weak', 'stale', 'off']).nullable(),
+  /** Only while playing a game with mystery boxes. */
+  boxes: z.union([sealedBoxes, openBoxes]).optional(),
 }
 const receipt = {
   ...ok,
@@ -115,7 +140,11 @@ export const responseSchema = z.union([
   z.strictObject({ ...update, snapshot: snapshotSchema }).refine(
     (reply) => reply.revision === reply.snapshot.revision && reply.deadline === reply.snapshot.deadline,
     'Snapshot must reflect the same revision and deadline as the envelope',
-  ),
+  ).refine(({ boxes, snapshot }) => {
+    if (!boxes) return true
+    const playing = 'settings' in snapshot && snapshot.phase !== 'waiting' && snapshot.settings.mysteryBoxes
+    return Boolean(playing) && (!('eligible' in snapshot) ? sealedBoxes : openBoxes).safeParse(boxes).success
+  }, 'Boxes stay closed until the reveal'),
   z.strictObject({ ...update, snapshot: z.null() }), // Unchanged sync
   z.strictObject(receipt), // Leave or retried cancellation
   z.strictObject({ ...receipt, preview }),
