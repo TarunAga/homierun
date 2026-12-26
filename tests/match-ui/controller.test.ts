@@ -15,8 +15,31 @@ const reply = (snapshot: Snapshot, tracking: 'good' | null = 'good') =>
 // Metres north of the synthetic zone centre, as degrees of latitude.
 const north = (meters: number) => meters / 111_195
 
-function setup({ storage, permission = 'granted' }: {
+// A device store shared by several tabs. Every other tab hears about a change, as in a browser.
+function deviceStore() {
+  const values = new Map<string, string>()
+  const tabs: EventTarget[] = []
+  return {
+    values,
+    tab() {
+      const events = new EventTarget()
+      tabs.push(events)
+      const notify = () => tabs.forEach(tab => { if (tab !== events) tab.dispatchEvent(new Event('storage')) })
+      const storage: MatchStorage = {
+        get length() { return values.size },
+        key: index => [...values.keys()][index] ?? null,
+        getItem: key => values.get(key) ?? null,
+        setItem(key, value) { values.set(key, value); notify() },
+        removeItem(key) { if (values.delete(key)) notify() },
+      }
+      return { storage, storageEvents: events }
+    },
+  }
+}
+
+function setup({ storage, storageEvents, permission = 'granted' }: {
   storage?: MatchStorage
+  storageEvents?: EventTarget
   permission?: PermissionState
 } = {}) {
   const page = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState })
@@ -32,15 +55,16 @@ function setup({ storage, permission = 'granted' }: {
     enableSound: vi.fn(async () => true), disableSound: vi.fn(),
     beep: vi.fn(() => true), vibrate: vi.fn(() => true),
   } satisfies CueOutput
-  const call = vi.fn(async (name: string, request?: unknown): Promise<RpcResponse> => {
+  const call = vi.fn(async (name: string, request?: unknown, signal?: AbortSignal): Promise<RpcResponse> => {
     void name
     void request
+    void signal
     return reply(snapshots.sealed)
   })
   const controller = createMatchController({
     lobbyId,
     ports: {
-      transport: { ensureSession: async () => {}, call: (name, request) => call(name, request) },
+      transport: { ensureSession: async () => {}, call: (name, request, signal) => signal ? call(name, request, signal) : call(name, request) },
       location: {
         permission: async () => permission,
         start(fix, change) {
@@ -77,6 +101,7 @@ function setup({ storage, permission = 'granted' }: {
     },
     cueOutput: output,
     storage: storage ?? null,
+    ...(storageEvents ? { storageEvents } : {}),
     visibility: page,
   })
   return {
@@ -234,6 +259,88 @@ describe('location lifecycle', () => {
     expect(app.controller.getState().health).toBe('ready')
     await vi.advanceTimersByTimeAsync(11_000)
     expect(app.controller.getState()).toMatchObject({ health: 'stale', position: null })
+  })
+})
+
+describe('the Stop sharing choice on this device', () => {
+  it('holds in a new tab until an explicit tap to share again', async () => {
+    const device = deviceStore()
+    const first = await live(device.tab())
+    first.controller.stopSharing()
+    first.controller.destroy()
+
+    const second = await live(device.tab())
+    await second.receive(snapshots.sealed)
+    expect(second.location.starts).toBe(0)
+    expect(second.controller.getState().stopped).toBe('confirmed')
+    second.controller.shareLocation()
+    expect(second.location.starts).toBe(1)
+
+    const third = await live(device.tab())
+    expect(third.location.starts).toBe(1)
+  })
+
+  it('stops other open tabs, and never starts their GPS when one tab shares again', async () => {
+    const device = deviceStore()
+    const first = await live(device.tab())
+    const second = await live(device.tab())
+    expect(second.location.running).toBe(1)
+    first.controller.stopSharing()
+    expect(second.location.running).toBe(0)
+    expect(second.controller.getState()).toMatchObject({ position: null, pocket: false })
+    await second.receive(snapshots.sealed)
+    expect(second.location.running).toBe(0)
+
+    first.controller.shareLocation()
+    await second.receive(snapshots.sealed)
+    expect(first.location.running).toBe(1)
+    expect(second.location.running).toBe(0)
+    expect(second.controller.getState()).toMatchObject({ stopped: 'no', needsConsent: true })
+  })
+
+  it('obeys a choice made elsewhere even when the storage event was missed', async () => {
+    const device = deviceStore()
+    const { storage } = device.tab()
+    const app = await live({ storage })
+    await app.visibility('hidden')
+    device.values.set(`homierun:stopped:${lobbyId}`, String(start))
+    await app.visibility('visible')
+    await app.receive(snapshots.sealed)
+    expect(app.location.running).toBe(0)
+    expect(app.location.starts).toBe(1)
+  })
+
+  it('stores only the lobby and a time, and removes them when the match ends', async () => {
+    for (const end of [snapshots.finished, snapshots.cancelled]) {
+      const device = deviceStore()
+      const app = await live(device.tab())
+      app.controller.stopSharing()
+      expect([...device.values]).toEqual([[`homierun:stopped:${lobbyId}`, String(Date.now())]])
+      await app.receive(end)
+      expect(device.values.size).toBe(0)
+    }
+  })
+
+  it('clears choices left by matches that ended while the game was closed', async () => {
+    const device = deviceStore()
+    const day = 24 * 3600 * 1000
+    device.values.set('homierun:stopped:ended', String(start - day - 1))
+    device.values.set('homierun:stopped:recent', String(start - day + 1))
+    device.values.set('homierun:other', '1')
+    device.values.set(`homierun:stopped:${lobbyId}`, String(start - 2 * day))
+    const app = await live(device.tab())
+    expect([...device.values.keys()]).toEqual(
+      ['homierun:stopped:recent', 'homierun:other', `homierun:stopped:${lobbyId}`])
+    expect(app.location.starts).toBe(0)
+  })
+
+  it('still stops when the browser refuses storage', async () => {
+    const refuse = () => { throw new Error('blocked') }
+    const app = await live({ storage: { getItem: refuse, setItem: refuse, removeItem: refuse } })
+    app.controller.stopSharing()
+    await app.receive(snapshots.sealed)
+    expect(app.location.running).toBe(0)
+    expect(app.controller.getState().stopped).toBe('confirmed')
   })
 })
 

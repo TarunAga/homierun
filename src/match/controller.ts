@@ -12,7 +12,7 @@ export type WatchLobby = (options: WatchOptions) => {
   offerFix(fix: Fix): void
   discardFixes(): void
 }
-export type MatchStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+export type MatchStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'key' | 'length'>>
 type Visibility = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>
 type Permission = Awaited<ReturnType<MatchPorts['location']['permission']>>
 
@@ -43,32 +43,52 @@ interface Options {
   ports: MatchPorts
   watchLobby: WatchLobby
   cueOutput: CueOutput
+  /** Shared by every tab on the device, so a Stop sharing choice holds in all of them. */
   storage?: MatchStorage | null
+  /** Reports changes made to the storage by other tabs. */
+  storageEvents?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | undefined
   visibility?: Visibility
   createId?: () => string
 }
 
 const coverageGapS = 30
-const stopKey = (lobbyId: string) => `homierun:stopped:${lobbyId}`
+const stopPrefix = 'homierun:stopped:'
+// Longer than any match can last, including two hours in the lobby.
+const choiceLifetimeMs = 24 * 3600 * 1000
+
+/** Removes choices for matches that ended while this device was not looking. */
+function dropOldChoices(storage: MatchStorage, keep: string) {
+  const keys = Array.from({ length: storage.length ?? 0 }, (_, index) => storage.key?.(index))
+  for (const key of keys) {
+    if (!key?.startsWith(stopPrefix) || key === keep) continue
+    if (!(Date.now() - Number(storage.getItem(key)) <= choiceLifetimeMs)) storage.removeItem(key)
+  }
+}
 
 /** Owns the sync loop, the location watch, the wake lock and cues for one mounted match screen. */
 export function createMatchController({
   lobbyId, ports, watchLobby, cueOutput, storage = null,
-  visibility = globalThis.document, createId = () => crypto.randomUUID(),
+  storageEvents = globalThis.window, visibility = globalThis.document, createId = () => crypto.randomUUID(),
 }: Options) {
+  const stopKey = stopPrefix + lobbyId
   function read() {
-    try { return storage?.getItem(stopKey(lobbyId)) === '1' } catch { return false }
+    try { return Boolean(storage?.getItem(stopKey)) } catch { return false }
   }
+  try { if (storage) dropOldChoices(storage, stopKey) } catch { /* storage is blocked */ }
+  // What the device storage held when this tab last looked. A difference means another tab changed it.
+  let saved = read()
   function remember(stopped: boolean) {
     try {
-      if (stopped) storage?.setItem(stopKey(lobbyId), '1')
-      else storage?.removeItem(stopKey(lobbyId))
+      // The time only lets old entries be removed.
+      if (stopped) storage?.setItem(stopKey, String(Date.now()))
+      else storage?.removeItem(stopKey)
     } catch { /* private mode: the choice still holds for this screen */ }
+    saved = read()
   }
 
   let state: MatchState = {
     snapshot: null, connection: 'connecting', secondsLeft: null, health: 'off', position: null,
-    serverTracking: null, permission: null, needsConsent: false, stopped: read() ? 'unconfirmed' : 'no',
+    serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
     pocket: false, wake: 'off', sound: 'off', vibration: false, announcement: '', awaySeconds: null,
   }
   const listeners = new Set<() => void>()
@@ -222,6 +242,7 @@ export function createMatchController({
     if (!isLive(snapshot) || !isEligible(snapshot)) {
       if (snapshot.phase !== 'waiting') mute()
     }
+    if (snapshot.phase === 'finished' || snapshot.phase === 'cancelled') remember(false)
   }
 
   function onReply(reply: RpcResponse) {
@@ -233,6 +254,7 @@ export function createMatchController({
       }
       return
     }
+    adoptChoice()
     update({ connection: 'ok', serverTracking: reply.tracking })
     if (reply.snapshot) accept(reply.snapshot)
     else if (!state.snapshot) return
@@ -271,6 +293,33 @@ export function createMatchController({
       accept(reply.snapshot)
       reconcile()
     } catch { /* keep the unavailable message */ }
+  }
+
+  /** Ends sharing on this screen at once. */
+  function withdraw() {
+    stopRequest = createId()
+    consented = false
+    stopWatching()
+    watch?.discardFixes()
+    update({ stopped: 'unconfirmed', pocket: false, needsConsent: false, position: null })
+    silence()
+    reconcile()
+  }
+
+  /** Follows a choice made in another tab. Sharing there never starts GPS here without a tap. */
+  function adoptChoice() {
+    const next = read()
+    if (destroyed || next === saved) return
+    saved = next
+    if (next) {
+      if (state.stopped !== 'no') return
+      withdraw()
+      if (visible) void sendStop()
+    } else if (state.stopped !== 'no') {
+      stopRequest = null
+      update({ stopped: 'no', needsConsent: true })
+      reconcile()
+    }
   }
 
   async function sendStop() {
@@ -314,6 +363,7 @@ export function createMatchController({
       wake = createWakeLockController(ports.wakeLock, { visibility, waitForResume: true })
       wake.subscribe(value => update({ wake: value }))
       visibility.addEventListener('visibilitychange', onVisibility)
+      storageEvents?.addEventListener('storage', adoptChoice)
       watch = watchLobby({ lobbyId, onReply, onError })
       timer = setInterval(tick, 250)
     },
@@ -323,6 +373,7 @@ export function createMatchController({
       destroyed = true
       clearInterval(timer)
       visibility.removeEventListener('visibilitychange', onVisibility)
+      storageEvents?.removeEventListener('storage', adoptChoice)
       watch?.stop()
       wake?.destroy()
       cues.stop()
@@ -339,14 +390,8 @@ export function createMatchController({
       reconcile()
     },
     stopSharing() {
-      stopRequest = createId()
-      consented = false
       remember(true)
-      stopWatching()
-      watch?.discardFixes()
-      update({ stopped: 'unconfirmed', pocket: false, needsConsent: false, position: null })
-      silence()
-      reconcile()
+      withdraw()
       void sendStop()
     },
     /** Call from a tap so the browser accepts the wake-lock request. */

@@ -181,6 +181,27 @@ test('stops sharing from Pocket Mode in one tap and stays stopped after reload',
   await expect(page.getByText('GPS ready.')).toBeVisible()
 })
 
+test('keeps the Stop sharing choice in a new tab and tells a tab that is already open', async ({ page, context }) => {
+  const other = await context.newPage()
+  for (const tab of [page, other]) {
+    await open(tab)
+    await expect(tab.getByText('GPS ready.')).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Stop sharing' }).click()
+  await expect(other.getByRole('button', { name: 'Share location again' })).toBeVisible()
+  expect(await counts(other)).toMatchObject({ watches: 0 })
+  await page.close()
+
+  const reopened = await context.newPage()
+  await open(reopened)
+  await expect(reopened.getByRole('button', { name: 'Share location again' })).toBeVisible()
+  expect(await counts(reopened)).toMatchObject({ watchesStarted: 0 })
+  await reopened.getByRole('button', { name: 'Share location again' }).click()
+  await expect(reopened.getByText('GPS ready.')).toBeVisible()
+  await expect(other.getByRole('button', { name: 'Enable location' })).toBeVisible()
+  expect(await counts(other)).toMatchObject({ watches: 0 })
+})
+
 const endings: [string, (page: Page) => Promise<unknown>][] = [
   ['Stop sharing', page => page.getByRole('button', { name: 'Stop sharing' }).click()],
   ['visible elimination', page => page.evaluate(() => window.harness.set('active', { eligible: false }))],

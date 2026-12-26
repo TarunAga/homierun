@@ -27,8 +27,8 @@ export interface MatchScreenProps {
   storage?: MatchStorage | null
 }
 
-function sessionStore(): MatchStorage | null {
-  try { return window.sessionStorage } catch { return null }
+function deviceStore(): MatchStorage | null {
+  try { return window.localStorage } catch { return null }
 }
 
 function outcomeOf(member: object) {
@@ -260,7 +260,7 @@ function Connected({
   const [options] = useState(() => ({
     lobbyId, ports, watchLobby,
     cueOutput: cueOutput ?? createBrowserCueOutput(),
-    storage: storage === undefined ? sessionStore() : storage,
+    storage: storage === undefined ? deviceStore() : storage,
   }))
   const [controller, setController] = useState<MatchController | null>(null)
 
