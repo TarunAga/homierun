@@ -232,6 +232,19 @@ describe('deadlines, hidden tabs and resume', () => {
     expect(app.controller.getState()).toMatchObject({ wake: 'held', pocket: true })
   })
 
+  it('flags a lost-coverage gap only after more than 30 hidden seconds in a round', async () => {
+    const app = await live()
+    for (const [seconds, expected] of [[30, null], [31, 31]] as const) {
+      await app.visibility('hidden')
+      await vi.advanceTimersByTimeAsync(seconds * 1000)
+      await app.visibility('visible')
+      await app.receive(snapshots.sealed)
+      expect(app.controller.getState().awaySeconds).toBe(expected)
+    }
+    await app.receive(snapshots.intermission)
+    expect(app.controller.getState().awaySeconds).toBeNull()
+  })
+
   it('releases a wake lock that resolves after Pocket Mode exits', async () => {
     const app = await live()
     let resolve = () => {}

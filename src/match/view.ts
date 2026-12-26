@@ -126,3 +126,6 @@ export function resultText(result: Finished['result']) {
 export const outcomeText = {
   caught: 'Caught', disqualified: 'Left the zone', survived: 'Survived', unverified: 'Unverified (GPS gap)',
 } as const
+
+export const awayText = (seconds: number) =>
+  `GPS was not shared for about ${seconds} seconds while this page was hidden. A gap over 30 seconds in a round counts as lost coverage.`
