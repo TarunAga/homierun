@@ -98,6 +98,9 @@ export async function main(args: readonly string[]): Promise<number> {
   await verifyAddress(target)
   const db = target.kind === 'local' ? new Database(project) : null
   await db?.confirm(localPort)
+  // Before anything is read, written or removed.
+  let loseClaim = (text: string) => { void text }
+  await db?.claim(text => loseClaim(text))
 
   const stages = modes[options.mode]!(options.lobbies)
   const log = (text: string) => console.log(`${new Date().toISOString().slice(11, 19)} ${text}`)
@@ -150,6 +153,7 @@ export async function main(args: readonly string[]): Promise<number> {
     problems.set(text, (problems.get(text) ?? 0) + 1)
     report.problems = [...problems].map(([name, count]) => count > 1 ? `${name} (${count} times)` : name)
   }
+  loseClaim = problem
   let violations = 0
   /** The game broke one of its own rules, as opposed to trouble with the run. Either one fails the run. */
   const violation = (text: string) => {
@@ -243,6 +247,7 @@ export async function main(args: readonly string[]): Promise<number> {
     if (db) {
       await db.stop()
       report.cleanup = await tidy(db)
+      db.release()
     } else {
       report.cleanup = 'No database access. Lobbies end by themselves and the hourly job deletes idle guests after 24 hours.'
     }

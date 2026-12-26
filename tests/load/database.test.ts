@@ -31,6 +31,38 @@ describe('the local database', () => {
   })
 })
 
+describe('the claim of one run', () => {
+  const claiming = (reply: string) => {
+    const docker = fakeDocker(() => undefined)
+    const db = new Database('test', docker.launch)
+    const lost: string[] = []
+    const claim = db.claim(text => lost.push(text))
+    const session = docker.started[0]!
+    setTimeout(() => reply ? session.stdout.write(reply + '\n') : session.end('', 1), 5)
+    return { db, claim, session, lost }
+  }
+
+  it('is held until it is released', async () => {
+    const { db, claim, session, lost } = claiming('t')
+    await claim
+    expect(session.killed).toBe(false)
+    db.release()
+    session.end()
+    await new Promise(done => setTimeout(done, 20))
+    expect([session.killed, lost]).toEqual([true, []])
+  })
+  it('is refused while another run holds it, or without an answer', async () => {
+    await expect(claiming('f').claim).rejects.toThrow('Another load run')
+    await expect(claiming('').claim).rejects.toThrow(Refusal)
+  })
+  it('is missed when its session ends during the run', async () => {
+    const { claim, session, lost } = claiming('t')
+    await claim
+    session.end('', 1)
+    await vi.waitFor(() => expect(lost).toHaveLength(1))
+  })
+})
+
 describe('the lock sampler', () => {
   const tick = (at: number, waits: [string, number, string, boolean?][] = []) => [at, 10, 1, JSON.stringify(waits)].join('|')
 

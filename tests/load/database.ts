@@ -106,6 +106,38 @@ export class Database {
 
   private async json<T>(sql: string) { return JSON.parse(await this.query(sql)) as T }
 
+  /**
+   * Claims this stack for one run, whichever checkout it was started from. The claim lives in a database session
+   * that ends with our process, so a killed run cannot leave it behind.
+   */
+  async claim(lost: (text: string) => void) {
+    const child = this.launch('docker', ['exec', '-i', '-e', 'PGAPPNAME=homierun-load-claim', this.container,
+      'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt'])
+    let held = false
+    const answer = await new Promise<string>(resolve => {
+      this.lines(child, resolve)
+      child.on('error', () => resolve(''))
+      child.on('close', () => {
+        resolve('')
+        if (held) lost('The claim on the database ended early')
+      })
+      child.stdin.on('error', () => {})
+      // Keep the input open. The session ends when it closes.
+      child.stdin.write('select pg_try_advisory_lock(1731, 0);\n')
+    })
+    held = answer.trim() === 't'
+    this.release = () => {
+      held = false
+      child.stdin.end()
+      child.kill()
+    }
+    if (held) return
+    this.release()
+    throw new Refusal(answer.trim() === 'f' ? 'Another load run is using this database.' : 'The database could not be claimed for this run.')
+  }
+
+  release = () => {}
+
   /** Proves that this database belongs to the address that the guests came from. */
   async knows(guest: string) {
     return await this.query(`select count(*) from auth.users where is_anonymous and id = any (${list([guest])});`) === '1'
