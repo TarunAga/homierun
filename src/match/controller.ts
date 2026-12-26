@@ -36,6 +36,8 @@ export interface MatchState {
   stopped: 'no' | 'sending' | 'confirmed' | 'unconfirmed'
   pocket: boolean
   wake: WakeLockStatus
+  /** Waiting for a verified reply after mount or a hidden spell. The wake lock cannot be requested yet. */
+  resuming: boolean
   sound: 'off' | 'on' | 'blocked'
   vibration: boolean
   announcement: string
@@ -111,7 +113,7 @@ export function createMatchController({
   let state: MatchState = {
     snapshot: null, connection: 'connecting', results: 'none', secondsLeft: null, health: 'off', position: null,
     serverTracking: null, permission: null, needsConsent: false, stopped: saved ? 'unconfirmed' : 'no',
-    pocket: false, wake: 'off', sound: 'off', vibration: false, announcement: '', awaySeconds: null,
+    pocket: false, wake: 'off', resuming: true, sound: 'off', vibration: false, announcement: '', awaySeconds: null,
     reveal: false,
   }
   const listeners = new Set<() => void>()
@@ -259,7 +261,7 @@ export function createMatchController({
     const position = fix && (health === 'ready' || health === 'weak')
       ? { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM } : null
     update({
-      health, position,
+      health, position, resuming: stale,
       secondsLeft: stale || !live ? null : secondsLeft(snapshot.deadline, ports.nowMs()),
     })
     if (!participating() || !visible || stale || !isLive(state.snapshot)) return

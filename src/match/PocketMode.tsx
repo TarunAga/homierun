@@ -102,7 +102,10 @@ export function PocketMode({ state, snapshot, edge, controller }: {
       <p>Edge: {edgeDistanceText(edge)}</p>
       {state.awaySeconds !== null && <p className="match__warning" role="status">{awayText(state.awaySeconds)}</p>}
       <TrackingStatus health={state.health} connected={state.connection === 'ok'} />
-      <WakeLockFeedback status={state.wake} onRetry={controller.retryWakeLock} />
+      {state.resuming && (state.wake === 'released' || state.wake === 'denied')
+        ? <p role="status">Screen wake lock was released. Your screen may sleep. HomieRun will ask for it again
+          as soon as the game reconnects.</p>
+        : <WakeLockFeedback status={state.wake} onRetry={controller.retryWakeLock} />}
       <p className="pocket__note">Keep your phone unlocked and this tab open.</p>
     </div>
     <button type="button" className="match__skip" onClick={controller.exitPocket}>

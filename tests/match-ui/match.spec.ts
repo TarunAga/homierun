@@ -240,6 +240,18 @@ test('handles denied, unsupported and revoked wake locks', async ({ page }) => {
   await expect(page.getByText(/cannot keep the screen awake/)).toBeVisible()
 })
 
+test('explains the wait instead of offering a wake-lock retry that cannot work yet', async ({ page }) => {
+  await open(page)
+  await enter(page)
+  await expect(page.getByText('Keeping screen awake.')).toBeVisible()
+  await page.evaluate(() => { window.harness.offline(true); window.harness.visibility('hidden') })
+  await page.evaluate(() => window.harness.visibility('visible'))
+  await expect(page.getByText(/wake lock was released.*as soon as the game reconnects/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry wake lock' })).toHaveCount(0)
+  await page.evaluate(() => { window.harness.lockMode('deny'); window.harness.offline(false) })
+  await expect(page.getByRole('button', { name: 'Retry wake lock' })).toBeVisible()
+})
+
 test('moves focus to the status card or heading when the focused control disappears', async ({ page }) => {
   const stopped = page.locator('.match__card').filter({ hasText: 'Share location again' })
   await open(page, { permission: 'prompt' })
