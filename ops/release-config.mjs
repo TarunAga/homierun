@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { checkModules, listModules } from './bundle-modules.mjs'
 
 const publicNames = [
   'VITE_APP_ENV',
@@ -114,7 +115,10 @@ async function buildTarget(config) {
   if (env.SUPABASE_DB_URL || env.CLOUDFLARE_API_TOKEN || env.SUPABASE_ACCESS_TOKEN) {
     throw new Error('Build the frontend in a step without deployment credentials.')
   }
-  await build({ envDir: false, mode: 'production' })
+  const modules = listModules(process.cwd())
+  await build({ envDir: false, mode: 'production', plugins: [modules.plugin] })
+  const problems = await checkModules(modules.files(), { staging: config.target === 'staging' })
+  if (problems.length) throw new Error(`The build contains files that must not be released.\n${problems.join('\n')}`)
   const markers = JSON.parse(await readFile('ops/production-markers.json', 'utf8')).map(marker => marker.text)
   const files = await readdir('dist', { recursive: true, withFileTypes: true })
   for (const file of files.filter(file => file.isFile() && /\.(js|css|html|json)$/.test(file.name))) {

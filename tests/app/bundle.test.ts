@@ -2,6 +2,7 @@ import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { build } from 'vite'
+import { checkModules, listModules } from '../../ops/bundle-modules.mjs'
 import markers from '../../ops/production-markers.json' with { type: 'json' }
 
 const root = join(import.meta.dirname, '../..')
@@ -17,18 +18,11 @@ async function bundle(name: string, env: Record<string, string>) {
   const before = Object.fromEntries(variables.map(key => [key, process.env[key]]))
   for (const key of variables) process.env[key] = env[key] ?? ''
   const outDir = join(output, name)
-  const modules = new Set<string>()
+  const modules = listModules(root)
   try {
     await build({
       root, envDir: false, mode: 'production', logLevel: 'error', build: { outDir, emptyOutDir: true },
-      plugins: [{
-        name: 'list-modules',
-        generateBundle(_, files) {
-          for (const file of Object.values(files)) {
-            if (file.type === 'chunk') Object.keys(file.modules).forEach(id => modules.add(id.replaceAll('\\', '/')))
-          }
-        },
-      }],
+      plugins: [modules.plugin],
     })
   } finally {
     for (const key of variables) {
@@ -38,17 +32,14 @@ async function bundle(name: string, env: Record<string, string>) {
   }
   const files = (await readdir(outDir, { recursive: true, withFileTypes: true })).filter(file => file.isFile())
   const text = (await Promise.all(files.map(file => readFile(join(file.parentPath, file.name), 'utf8')))).join('\n')
-  const base = root.replaceAll('\\', '/') + '/'
   return {
     names: files.map(file => file.name).join(' '),
     found: markers.filter(marker => text.includes(marker.text)).map(marker => marker.text),
-    local: [...modules].filter(id => id.startsWith(base) && !id.startsWith(base + 'node_modules/'))
-      .map(id => id.slice(base.length)),
+    local: modules.files(),
   }
 }
 
 type Bundle = Awaited<ReturnType<typeof bundle>>
-const testOnly = /^(tests|ops)\/|src\/app\/Preview|LocationDiagnostics|fieldMetrics/
 
 describe('what a build contains', () => {
   const built = {} as Record<'production' | 'local' | 'broken' | 'staging' | 'offline', Bundle>
@@ -61,10 +52,10 @@ describe('what a build contains', () => {
   }, 120_000)
   afterAll(() => rm(output, { recursive: true, force: true }))
 
-  it.each(['production', 'local', 'broken'] as const)('keeps test screens, fixtures and simulators out of the %s build', name => {
+  it.each(['production', 'local', 'broken'] as const)('keeps test screens, fixtures and simulators out of the %s build', async name => {
     const { found, local, names } = built[name]
     expect(found).toEqual([])
-    expect(local.filter(id => testOnly.test(id))).toEqual([])
+    expect(await checkModules(local, { root })).toEqual([])
     expect(names).not.toMatch(/Preview|Diagnostics|park/)
     expect(local).toContain('src/app/main.tsx')
     expect(local).toContain('src/match/MatchScreen.tsx')
@@ -72,6 +63,9 @@ describe('what a build contains', () => {
 
   it('would notice them', async () => {
     expect(built.staging.found).toEqual(['/diagnostics/location', 'Location field diagnostics'])
+    expect(await checkModules(built.staging.local, { root, staging: true })).toEqual([])
+    expect((await checkModules(built.staging.local, { root })).join()).toContain('LocationDiagnostics')
+    expect((await checkModules(built.offline.local, { root })).join()).toContain('Preview')
     expect(built.offline.found).toEqual(['Game preview', 'Explore the rounds'])
     for (const marker of markers) {
       expect(await readFile(join(root, marker.source), 'utf8'), marker.source).toContain(marker.text)
