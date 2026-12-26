@@ -49,7 +49,7 @@ select is(pg_temp.play(13, '{{2,0,40,40,12.5},{1,24,40,40,12.5},{2,0,43,43,12.5}
 select pg_temp.play(14, '{{2,0,40,40,5},{1,24,40,40,5}}'), scoring_test.stop(14, 1, 42, 1);
 select is(pg_temp.pairs(14), 0::bigint, 'Withdrawal removes the pair');
 select is(pg_temp.play(14, '{{2,0,43,43,5},{1,24,43,41.5,5}}'), 'none', 'Withdrawn consent');
-select is(pg_temp.play(14, '{{1,24,44,44,5}}'), 'none', 'Coming back starts again');
+select is(pg_temp.play(14, '{{1,24,44.001,44.001,5}}'), 'none', 'Coming back starts again');
 select is(pg_temp.play(14, '{{2,0,46,46,5},{1,24,47,47,5}}'), '01 caught', 'And can lead to a catch');
 select pg_temp.play(15, '{{2,0,40,40,5},{1,24,40,40,5}}');
 reset role;
@@ -67,6 +67,14 @@ select is(pg_temp.play(19, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,45,45,5},{1,24,50
 select is(pg_temp.play(20, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,45,45,5},{1,24,50.001,50,5}}'), 'none', 'Expired just past 10 s');
 select is(pg_temp.pairs(20), 1::bigint, 'That observation starts a new streak');
 select is(pg_temp.play(20, '{{2,0,52,52,5},{1,24,53,53,5}}'), '01 caught', 'Which can be confirmed');
+
+select is(pg_temp.play(38, '{{2,0,100,94,5},{1,24,100,90.1,5},{1,24,104,104,5},{2,0,109.9,109,5}}'), 'none', 'Late delivery cannot stretch a pair past 10 s of captures');
+
+-- Work done for a hidden elimination
+select is(pg_temp.play(39, '{{2,0,40,40,5},{1,24,40,40,5},{2,0,43,43,5},{1,24,43,43,5},{1,20,46,46,5}}'), '01 caught', 'A caught hider keeps reporting');
+select is((select inside from game.latest_fixes where seat_id = clock_test.seat(39, 1)
+  and captured_at = clock_test.at(39, 46)), true, 'And is still measured');
+select is(pg_temp.pairs(39), 0::bigint, 'Without new evidence');
 
 -- Conditions that clear a pair
 select is(pg_temp.play(21, '{{2,0,40,40,5},{1,24,40,40,5},{1,26,42,42,5},{1,24,44,44,5},{2,0,44,44,5}}'), 'none', 'Moving apart starts again');

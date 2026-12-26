@@ -5,6 +5,11 @@
 --
 -- Secrecy rule: until the reveal, nothing here may let a role, an outcome or
 -- coverage change a reply, an error, the tracking word or the public revision.
+-- Response time counts too, so the work for a reading must not depend on them.
+-- Whether the reading was accurate and inside when it was judged. Other
+-- players' readings use this instead of measuring the park edge again.
+alter table game.latest_fixes add column inside boolean not null default false;
+
 grant create on schema game, api to homierun_engine;
 set role homierun_engine;
 
@@ -163,18 +168,24 @@ declare
   proof game.pair_evidence;
   tagger game.latest_fixes;
   hider game.latest_fixes;
+  other game.latest_fixes;
+  gone boolean;
+  sealed boolean;
   scored boolean := false;
 begin
   select role into strict own_role from game.assignments where match_id = p_match_id and seat_id = p_seat_id;
-  if exists (select from game.outcomes where match_id = p_match_id and seat_id = p_seat_id) then return false; end if;
   select r.* into strict zone from game.rounds r join game.matches m on m.id = r.match_id and m.round_index = r.round_index
     where m.id = p_match_id;
   select * into strict mine from game.latest_fixes where match_id = p_match_id and seat_id = p_seat_id;
+  -- A hidden elimination skips only the evidence, never the measuring.
+  gone := exists (select from game.outcomes where match_id = p_match_id and seat_id = p_seat_id);
+  select revealed_at is null into strict sealed from game.matches where id = p_match_id;
   side := case when mine.accuracy_m <= limit_m
     then game.zone_side(p_settings, zone.radius_m, mine.position, mine.accuracy_m) else 'unusable' end;
+  update game.latest_fixes set inside = (side = 'inside') where match_id = p_match_id and seat_id = p_seat_id;
 
   -- Exits come first. Two outside readings in a row, 2 to 10 seconds apart.
-  if own_role = 'hider' then
+  if own_role = 'hider' and not gone then
     if side <> 'outside' then
       delete from game.exit_evidence where match_id = p_match_id and seat_id = p_seat_id;
     else
@@ -198,26 +209,19 @@ begin
     return false;
   end if;
 
-  -- Seat order makes the lowest tagger win when several qualify at once.
+  -- Seat order makes the lowest tagger win when several qualify at once. While
+  -- roles are secret every seat gets the same look, whoever is asking.
   for rival in
-    select a.seat_id from game.assignments a where a.match_id = p_match_id and a.role <> own_role
-      and not exists (select from game.outcomes o where o.match_id = a.match_id and o.seat_id = a.seat_id)
+    select a.seat_id, a.role <> own_role and not exists (select from game.outcomes o
+        where o.match_id = a.match_id and o.seat_id = a.seat_id) as live
+      from game.assignments a where a.match_id = p_match_id and a.seat_id <> p_seat_id
     order by a.seat_id
   loop
-    if own_role = 'tagger' then
-      tagger := mine;
-      select * into hider from game.latest_fixes where match_id = p_match_id and seat_id = rival.seat_id;
-    else
-      hider := mine;
-      select * into tagger from game.latest_fixes where match_id = p_match_id and seat_id = rival.seat_id;
-    end if;
-    -- CASE keeps the park check for pairs that are already close enough.
-    if not found or (case
-      when greatest(tagger.accuracy_m, hider.accuracy_m) > limit_m
-        or least(tagger.captured_at, hider.captured_at) < p_now - interval '10 seconds'
-        or not gis.st_dwithin(tagger.position, hider.position, catch_m) then true
-      when own_role = 'tagger' then game.zone_side(p_settings, zone.radius_m, hider.position, hider.accuracy_m) <> 'inside'
-      else game.zone_side(p_settings, zone.radius_m, tagger.position, tagger.accuracy_m) <> 'inside' end)
+    continue when not sealed and (gone or not rival.live);
+    select * into other from game.latest_fixes where match_id = p_match_id and seat_id = rival.seat_id;
+    if own_role = 'tagger' then tagger := mine; hider := other; else hider := mine; tagger := other; end if;
+    if not found or not other.inside or least(mine.captured_at, other.captured_at) < p_now - interval '10 seconds'
+      or not gis.st_dwithin(mine.position, other.position, catch_m) or gone or not rival.live
     then
       delete from game.pair_evidence where match_id = p_match_id
         and tagger_seat_id = case own_role when 'tagger' then p_seat_id else rival.seat_id end
@@ -232,7 +236,8 @@ begin
 
     select * into proof from game.pair_evidence where match_id = p_match_id
       and tagger_seat_id = tagger.seat_id and hider_seat_id = hider.seat_id;
-    if not found or proof.expires_at < p_now then
+    if not found or proof.expires_at < p_now
+      or greatest(tagger.captured_at - proof.tagger_captured_at, hider.captured_at - proof.hider_captured_at) > interval '10 seconds' then
       insert into game.pair_evidence(match_id, round_index, tagger_seat_id, hider_seat_id, tagger_fix_id, hider_fix_id,
           tagger_captured_at, hider_captured_at, expires_at)
         values (p_match_id, zone.round_index, tagger.seat_id, hider.seat_id, tagger.fix_id, hider.fix_id,
@@ -246,7 +251,7 @@ begin
       and hider.captured_at - proof.hider_captured_at >= interval '2 seconds' then
       perform game.record_outcome(p_match_id, hider.seat_id, 'caught', tagger.seat_id, p_now);
       scored := true;
-      exit when own_role = 'hider';
+      gone := own_role = 'hider';
     end if;
     -- Otherwise a counterpart has not moved on yet. Keep the first observation.
   end loop;
@@ -294,6 +299,8 @@ begin
     select * into strict m from game.matches where lobby_id = p_lobby_id;
     if captured < (select starts_at from game.rounds where match_id = m.id and round_index = m.round_index)
       or captured >= m.deadline then return false; end if;
+    -- A reading taken just before a stop can carry a slightly later time.
+    if captured <= player.withdrawn_at + interval '2 seconds' then return false; end if;
     -- Visible spectators no longer share their location.
     if m.revealed_at is not null and exists (
       select from game.outcomes o where o.match_id = m.id and o.seat_id = p_seat_id) then return false; end if;
@@ -392,7 +399,15 @@ begin
       (p_command ->> 'knownRevision')::numeric::bigint);
   end if;
 
-  if p_operation = 'stop_tracking_v1' then
+  -- Stops are never refused, so one with nothing left to withdraw leaves no row
+  -- behind. A known request ID still goes through the claim below.
+  if p_operation = 'stop_tracking_v1' and exists (select from game.members
+      where lobby_id = lobby and seat_id = p_seat_id and withdrawn_at is not null and ready_version is null)
+    and not exists (select from game.request_keys where guest_id = game.actor() and operation = p_operation
+      and request_id = (p_command ->> 'requestId')::uuid) then
+    update game.members set withdrawn_at = greatest(p_now, capture_watermark)
+      where lobby_id = lobby and seat_id = p_seat_id;
+  elsif p_operation = 'stop_tracking_v1' then
     select c.decision into strict claimed from game.claim_request(p_operation,
       (p_command ->> 'requestId')::uuid, jsonb_build_object('lobbyId', lobby)) c;
     if claimed = 'REQUEST_CONFLICT' then return game.failure('REQUEST_CONFLICT'); end if;
