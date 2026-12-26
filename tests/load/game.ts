@@ -76,6 +76,14 @@ export interface GameOptions {
   stopping(): boolean
 }
 
+/**
+ * Who walks out of the zone in round one. Roles are secret, and leaving the zone eliminates hiders only.
+ * One more than there are taggers always includes a hider.
+ */
+export function leavers<T>(phones: readonly T[], leader: T, taggers: number) {
+  return phones.filter(phone => phone !== leader).slice(0, taggers + 1)
+}
+
 export async function playGame({ world, phones, leader, settings: options, gate, onLobby, onStart, stopping }: GameOptions):
 Promise<GameResult> {
   const ledger = new GameLedger()
@@ -124,7 +132,7 @@ Promise<GameResult> {
       const intoRound = world.clock.at() - (ledger.dispersalEndsAt ?? Infinity)
       if (snapshot && 'currentZone' in snapshot) {
         const radius = snapshot.currentZone.radiusM
-        const leaving = phase === 'active 1' ? phones.filter(phone => phone !== leader).slice(0, phones.length > 10 ? 2 : 1) : []
+        const leaving = phase === 'active 1' ? leavers(phones, leader, options.taggerCount) : []
         for (const phone of phones) {
           const base = home(phone, radius)
           phone.goal = leaving.includes(phone)

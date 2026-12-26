@@ -7,7 +7,7 @@ export const unmeasured = [
   'Map tile requests',
   'Signup rate against hosted limits and Turnstile',
   'Hosted latency, plan limits, connection pool and network egress',
-  'GPS detection latency on real devices',
+  'GPS detection latency: synthetic readings have no sensor delay or error',
 ]
 
 export interface Finish {

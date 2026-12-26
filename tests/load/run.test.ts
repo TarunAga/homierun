@@ -8,7 +8,7 @@ import type { Check } from './budget'
 import { conclude, configDiffers, provisionalReasons, unmeasured, type Finish } from './conclusion'
 import { attempt, Results } from './files'
 import type { Guest } from './guests'
-import { playGame, quietMoment, settings } from './game'
+import { leavers, playGame, quietMoment, settings } from './game'
 import { GameLedger } from './ledger'
 import type { Group, RequestRecord } from './metrics'
 import { createWire, Phone, ServerClock, type World } from './phone'
@@ -134,6 +134,17 @@ it('names a lobby before anything in it can fail', async () => {
     settings: settings(100, 5, 15, 1, 15, [30]), onLobby: id => lobbies.push(id), stopping: () => false,
   })).rejects.toThrow('Could not')
   expect(lobbies).toEqual(['the lobby'])
+})
+
+it('always has a hider among those who leave the zone in round one', () => {
+  for (const [players, taggers] of [[6, 1], [20, 1], [20, 3]] as const) {
+    const phones = Array.from({ length: players }, (_, i) => i)
+    const out = leavers(phones, 0, taggers)
+    expect(out).not.toContain(0)
+    // Even if every tagger is one of them. Two hiders and one to catch must remain when none is.
+    expect(new Set(out).size).toBe(taggers + 1)
+    expect(players - taggers - out.length).toBeGreaterThan(2)
+  }
 })
 
 it('holds the lock away from every deadline', () => {
