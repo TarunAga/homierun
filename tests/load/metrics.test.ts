@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Sampling } from './database'
-import { exitCode, judge, verdict, type StageFacts } from './budget'
-import { heartbeatOverlap, lockWaitBound, percentiles, summarize, type RequestRecord } from './metrics'
+import { exitCode, judge, predictRefusals, verdict, type StageFacts } from './budget'
+import type { Propagation } from './ledger'
+import { heartbeatOverlap, lockWaitBound, percentiles, summarize, worstWindows, type RequestRecord } from './metrics'
 
 const record = (change: Partial<RequestRecord> = {}): RequestRecord => ({
   stage: 'test', group: 'game', name: 'sync_v1', ms: 20, burst: false, result: 'ok', code: '',
@@ -10,12 +11,23 @@ const record = (change: Partial<RequestRecord> = {}): RequestRecord => ({
 const many = (count: number, change: (index: number) => Partial<RequestRecord>) =>
   Array.from({ length: count }, (_, index) => record(change(index)))
 
-function facts(requests: RequestRecord[], change: Partial<StageFacts> = {}): StageFacts {
+const beats = (phone: number, stepMs = 3000, offset = phone * 100) => many(34, i => ({
+  at: offset + i * stepMs, beat: { game: 'a', phone, afterDeadline: true }, burst: i % 10 === 0,
+}))
+/** Five phones that each send a heartbeat every three seconds for 100 seconds. */
+const healthy = (change: (index: number) => Partial<RequestRecord> = () => ({})) =>
+  [0, 1, 2, 3, 4].flatMap(phone => beats(phone)).map((item, index) => ({ ...item, ...change(index) }))
+const changes = (kind: Propagation['kind'], count: number, ms: number): Propagation[] => many(count, () => ({})).map(() => ({ kind, ms }))
+
+function facts(requests: RequestRecord[], change: Partial<StageFacts> = {}, propagation: Propagation[] = [
+  ...changes('elimination', 5, 2900), ...changes('phase', 10, 100), ...changes('lobby', 30, 2900), ...changes('reveal', 5, 100),
+]): StageFacts {
   return {
-    name: 'test', minMinutes: 1, violations: 0, scenarios: { turnover: true }, alerts: [], slowestJobMs: 20, clientDelayMs: 16,
+    name: 'test', minMinutes: 1, lobbies: 1, players: 5, violations: 0, failedGames: 0, playerSeconds: 500, predictedRefusals: 14,
+    scenarios: { turnover: true }, alerts: [], jobs: { runs: 2, failed: 0, slowestMs: 20 }, clientDelayMs: 16,
     summary: summarize({
-      requests, sampling: { waits: [], coverage: 1, gaps: [], spanMs: 120_000 }, lockSampleMs: 50, minutes: 2, matches: 1, players: 20,
-      propagation: [{ kind: 'elimination', ms: 2900 }, { kind: 'reveal', ms: 100 }],
+      requests, sampling: { waits: [], coverage: 1, gaps: [], spanMs: 120_000 }, lockSampleMs: 50, minutes: 2, matches: 1, players: 5,
+      propagation,
     }),
     ...change,
   }
@@ -47,7 +59,7 @@ describe('numbers', () => {
 
   it('tells phones in step from phones spread over the cycle', () => {
     const beats = (offset: (phone: number) => number) => many(200, i => ({
-      at: Math.floor(i / 10) * 3000 + offset(i % 10), beat: { game: 'a', afterDeadline: true },
+      at: Math.floor(i / 10) * 3000 + offset(i % 10), beat: { game: 'a', phone: i % 10, afterDeadline: true },
     }))
     expect(heartbeatOverlap(beats(phone => phone * 10), 10, true)).toBe(100)
     expect(heartbeatOverlap(beats(phone => phone * 300), 10, true)).toBe(0)
@@ -70,35 +82,74 @@ describe('numbers', () => {
 
 describe('budget', () => {
   it('is met by a healthy stage', () => {
-    const checks = judge(facts(many(200, () => ({}))))
+    const checks = judge(facts(healthy()))
     expect(checks.filter(({ status }) => status !== 'met')).toEqual([])
     expect(exitCode(verdict(checks))).toBe(0)
   })
 
   it.each<[string, StageFacts]>([
-    ['Sync latency, p95', facts(many(100, i => ({ ms: i < 94 ? 20 : 750 })))],
-    ['Sync latency, p99', facts(many(100, i => ({ ms: i < 98 ? 20 : 2000 })))],
-    ['Unexpected failures', facts(many(100, i => i ? {} : { result: 'failed', code: 'timeout' }))],
-    ['Correctness violations', facts(many(10, () => ({})), { violations: 1 })],
-    ['Database health alerts', facts(many(10, () => ({})), { alerts: ['SWEEP_LATE'] })],
-    ['Slowest minute job', facts(many(10, () => ({})), { slowestJobMs: 15001 })],
-    ['Delay in the load generator, p99', facts(many(10, () => ({})), { clientDelayMs: 100 })],
-    ['Duration', facts(many(10, () => ({})), { minMinutes: 30 })],
-    ['Scenario: reconnect wave', facts(many(10, () => ({})), { scenarios: { 'reconnect wave': false } })],
+    ['Sync latency, p95', facts(healthy(i => ({ ms: i % 10 ? 20 : 750 })))],
+    ['Sync latency, p99', facts(healthy(i => ({ ms: i % 50 ? 20 : 2000 })))],
+    ['Sync latency right after deadlines, p95', facts(healthy().map(item => item.burst ? { ...item, ms: 800 } : item))],
+    ['Sync latency right after deadlines, p99', facts(healthy().map(item => item.burst ? { ...item, ms: 2000 } : item))],
+    ['Unexpected failures', facts(healthy(i => i % 50 ? {} : { result: 'failed', code: 'timeout' }))],
+    ['Correctness violations', facts(healthy(), { violations: 1 })],
+    ['Database health alerts', facts(healthy(), { alerts: ['SWEEP_LATE'] })],
+    ['Games given up', facts(healthy(), { failedGames: 1 })],
+    ['Failed minute jobs', facts(healthy(), { jobs: { runs: 2, failed: 1, slowestMs: 20 } })],
+    ['Slowest minute job', facts(healthy(), { jobs: { runs: 2, failed: 0, slowestMs: 15001 } })],
+    ['Delay in the load generator, p99', facts(healthy(), { clientDelayMs: 100 })],
+    ['Duration', facts(healthy(), { minMinutes: 30 })],
+    ['Scenario: reconnect wave', facts(healthy(), { scenarios: { 'reconnect wave': false } })],
+    ['Typical time between heartbeats', facts([0, 1, 2, 3, 4].flatMap(phone => beats(phone, 1500)))],
+    ['Long time between heartbeats, p95', facts(healthy().filter((_, i) => i % 7))],
   ])('misses on %s', (measure, input) => {
     expect(missed(input)).toContain(measure)
     expect(exitCode(verdict(judge(input)))).toBe(1)
   })
 
-  it('does not count a rule refusal as a failure', () => {
-    const input = facts(many(100, i => i % 2 ? {} : { result: 'refused', code: 'PHASE_CHANGED' }))
-    expect(missed(input)).toEqual([])
+  it('is not carried by the many quick changes of the waiting room', () => {
+    const slow = facts(healthy(), {}, [...changes('elimination', 5, 5001), ...changes('phase', 10, 5001),
+      ...changes('lobby', 1000, 50), ...changes('reveal', 5, 100)])
+    expect(missed(slow)).toEqual(['Elimination on other phones, p95', 'Change of phase on other phones, p95'])
   })
 
-  it('does not pass without a measurement', () => {
-    const input = facts(many(10, () => ({})), { alerts: null, clientDelayMs: null })
+  it('accepts the refusals that are known to happen, and not many more', () => {
+    const refused = (count: number) => [...healthy(), ...many(count, () => ({ result: 'refused', code: 'PHASE_CHANGED', name: 'sync_v1' }))]
+    expect(predictRefusals(20, 5)).toBe(119)
+    expect(missed(facts(refused(14)))).toEqual([])
+    expect(missed(facts(refused(22)))).toEqual(['Expected refusals'])
+  })
+
+  it('does not pass without a measurement or with too few samples', () => {
+    const input = facts(healthy(), { alerts: null, clientDelayMs: null, jobs: null })
     expect(verdict(judge(input))).toBe('incomplete')
     expect(exitCode('incomplete')).not.toBe(0)
     expect(verdict([])).toBe('missed')
+    const thin = judge(facts([record()], {}, [{ kind: 'elimination', ms: 1 }, { kind: 'reveal', ms: 1 }]))
+    expect(thin.filter(({ measure, source, status }) => source === 'plan.md' && /p9[59]/.test(measure) && status === 'met')).toEqual([])
+  })
+
+  it('counts a lock wait that was not measured as such', () => {
+    const input = facts(healthy())
+    input.summary.lockWaitMs!.upperBound = null
+    expect(verdict(judge(input))).toBe('incomplete')
+  })
+
+  it('finds five bad minutes in a long run', () => {
+    const long = many(1800, i => ({ at: i * 1000, ...(i >= 600 && i < 800 && i % 20 === 0 ? { result: 'failed' as const, code: '503' } : {}) }))
+    const windows = worstWindows(long)!
+    expect(long.filter(({ result }) => result === 'failed').length / long.length).toBeLessThan(0.01)
+    expect(windows.worstFailureShare).toBeCloseTo(10 / 300, 2)
+    const checks = judge(facts(healthy(), { minMinutes: 5, summary: { ...facts(healthy()).summary, windows } }))
+    expect(checks.find(({ measure }) => measure === 'Unexpected failures, worst 5 minutes')?.status).toBe('missed')
+    expect(worstWindows(long.slice(0, 200))).toBeNull()
+  })
+
+  it('says which limits come from the plan', () => {
+    const sources = new Map(judge(facts(healthy(), { minMinutes: 30 })).map(({ measure, source }) => [measure, source]))
+    expect(sources.get('Sync latency, p95')).toBe('plan.md')
+    expect(sources.get('Expected refusals')).toBe('runner')
+    expect(sources.get('Slowest minute job')).toBe('runner')
   })
 })

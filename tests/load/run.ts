@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { parseEnv } from 'node:util'
-import { exitCode, judge, verdict, type Check, type StageFacts } from './budget'
+import { exitCode, judge, predictRefusals, verdict, type Check, type StageFacts } from './budget'
 import { Database, lockSampleMs } from './database'
 import { applyPressure, playGame, settings, type GameResult, type GameSettings } from './game'
 import { refresh, signUp, type Guest } from './guests'
@@ -285,7 +285,7 @@ export async function main(args: readonly string[]): Promise<number> {
       report.unfinishedStage = { name: stage.name, gamesFinished: results.length, ...summarize({
         requests, propagation: results.flatMap(({ propagation }) => propagation),
         // Lock waits are evaluated only at the end of a stage.
-        sampling: null, lockSampleMs, minutes: elapsed(), matches: results.length, players: stage.players,
+        sampling: null, lockSampleMs, minutes: elapsed(), matches: results.length, players: stage.players, brief: true,
       }) }
       save()
     }, 60_000)
@@ -300,6 +300,8 @@ export async function main(args: readonly string[]): Promise<number> {
     let settled = 0
     let dropped: Phone[] = []
     const running: GameLedger[] = []
+    let failedGames = 0
+    let predictedRefusals = 0
     let reconnected = false
     let wave: Promise<void> | undefined
     let pressure: Awaited<ReturnType<typeof applyPressure>> | undefined
@@ -327,6 +329,7 @@ export async function main(args: readonly string[]): Promise<number> {
         const plan = together ? stage.first : stage.then[(game - 1 + index) % stage.then.length]!
         if (!together) await pause(world.random() * 5000)
         let waiting = together
+        predictedRefusals += predictRefusals(team.length, plan.roundSeconds.length)
         try {
           const result = await playGame({
             // Creating is limited to five lobbies per guest and hour, so the leader changes each time.
@@ -355,6 +358,7 @@ export async function main(args: readonly string[]): Promise<number> {
           log(`${stage.name}: lobby ${index + 1} finished game ${game + 1} with ${result.ledger.eliminations} eliminations.`)
         } catch (error) {
           if (waiting) settled++
+          failedGames++
           if (!stopping) problem(`Game failed: ${(error as Error).message}`)
         }
       }
@@ -419,8 +423,10 @@ export async function main(args: readonly string[]): Promise<number> {
     const broken = violations - early
     const clientDelay = delay.percentile(99) / 1e6
     const facts: StageFacts = {
-      name: stage.name, summary, minMinutes: stage.minMinutes, scenarios, violations: broken,
-      alerts: db ? [...alerts] : null, slowestJobMs: jobs?.slowestMs ?? null, clientDelayMs: clientDelay,
+      name: stage.name, summary, minMinutes: stage.minMinutes, scenarios, violations: broken, failedGames,
+      lobbies: stage.lobbies, players: stage.players, predictedRefusals,
+      playerSeconds: results.reduce((sum, { players, startedAt, finishedAt }) => sum + players * (finishedAt - startedAt) / 1000, 0),
+      alerts: db ? [...alerts] : null, jobs, clientDelayMs: clientDelay,
     }
     const calls = (statements?.calls ?? 0) - (statementsBefore?.calls ?? 0)
     const peak = (values: number[] = []) => percentiles(values)

@@ -16,7 +16,7 @@ export interface RequestRecord {
   /** When it was sent, in milliseconds. */
   at: number
   /** The game of a heartbeat, and whether that game had already passed a deadline. */
-  beat: { game: string; afterDeadline: boolean } | null
+  beat: { game: string; phone: number; afterDeadline: boolean } | null
   /** An error code of the game, or a failure of the service. */
   result: 'ok' | 'refused' | 'failed' | 'cut'
   code: string
@@ -32,12 +32,14 @@ export interface LockWait { ms: number; type: string }
 export interface Percentiles { count: number; mean: number; p50: number; p95: number; p99: number; max: number }
 
 const round = (value: number) => Math.round(value * 10) / 10
+/** Never rounds a measured time down, which could carry it back under its limit. */
+const up = (value: number) => Math.ceil(value * 10 - 1e-6) / 10
 
 /** Nearest rank, so that every reported value was really observed. */
 export function percentiles(values: readonly number[]): Percentiles | null {
   if (!values.length) return null
   const sorted = [...values].sort((a, b) => a - b)
-  const rank = (share: number) => round(sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)]!)
+  const rank = (share: number) => up(sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)]!)
   return {
     count: sorted.length,
     mean: round(sorted.reduce((sum, value) => sum + value, 0) / sorted.length),
@@ -91,6 +93,37 @@ export function heartbeatOverlap(requests: readonly RequestRecord[], players: nu
   return beats && players > 1 ? round(100 * near / beats / (players - 1)) : null
 }
 
+/** Time between the heartbeats of each phone within one game. */
+export function heartbeatIntervals(requests: readonly RequestRecord[]) {
+  const last = new Map<string, number>()
+  const intervals: number[] = []
+  for (const { at, beat } of [...requests].sort((a, b) => a.at - b.at)) {
+    if (!beat) continue
+    const key = `${beat.game} ${beat.phone}`
+    const before = last.get(key)
+    if (before !== undefined) intervals.push(at - before)
+    last.set(key, at)
+  }
+  return percentiles(intervals)
+}
+
+/** The plan calls five minutes above 1% failures, with at least 100 requests, an incident. Steps of 15 seconds. */
+export function worstWindows(requests: readonly RequestRecord[], windowMs = 300_000) {
+  const sorted = [...requests].sort((a, b) => a.at - b.at)
+  const first = sorted[0]?.at ?? 0
+  const last = sorted.at(-1)?.at ?? 0
+  let worstFailureShare = -1
+  let worstSyncP95 = -1
+  for (let from = first; from + windowMs <= last + 1; from += 15_000) {
+    const window = sorted.filter(({ at }) => at >= from && at < from + windowMs)
+    if (window.length < 100) continue
+    worstFailureShare = Math.max(worstFailureShare, window.filter(({ result }) => result === 'failed').length / window.length)
+    worstSyncP95 = Math.max(worstSyncP95,
+      percentiles(window.filter(({ name }) => name === 'sync_v1').map(({ ms }) => ms))?.p95 ?? -1)
+  }
+  return worstFailureShare < 0 ? null : { worstFailureShare, worstSyncP95: worstSyncP95 < 0 ? null : worstSyncP95 }
+}
+
 export interface StageNumbers {
   requests: RequestRecord[]
   propagation: Propagation[]
@@ -100,11 +133,13 @@ export interface StageNumbers {
   minutes: number
   matches: number
   players: number
+  /** Leaves out what takes long to compute, so that saving halfway does not hold up the phones. */
+  brief?: boolean
 }
 
 const mean = (values: number[]) => values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0
 
-export function summarize({ requests, propagation, sampling, lockSampleMs, minutes, matches, players }: StageNumbers) {
+export function summarize({ requests, propagation, sampling, lockSampleMs, minutes, matches, players, brief = false }: StageNumbers) {
   const game = requests.filter(({ group }) => group === 'game')
   // A connection that this run cut by itself says nothing about the service.
   const answered = game.filter(({ result }) => result !== 'cut')
@@ -116,7 +151,7 @@ export function summarize({ requests, propagation, sampling, lockSampleMs, minut
     const label = `${name} ${result} ${code}`
     codes[label] = (codes[label] ?? 0) + 1
   }
-  const visible = propagation.filter(({ kind }) => kind !== 'reveal')
+  const delays = (kind: Propagation['kind']) => percentiles(propagation.filter(change => change.kind === kind).map(({ ms }) => ms))
   const total = (field: 'requestBytes' | 'requestHeaderBytes' | 'responseBytes' | 'responseHeaderBytes') =>
     answered.reduce((sum, record) => sum + record[field], 0)
   return {
@@ -138,9 +173,11 @@ export function summarize({ requests, propagation, sampling, lockSampleMs, minut
     },
     heartbeatOverlapPercent: {
       ifSpreadEvenly: 10,
-      beforeFirstDeadline: heartbeatOverlap(answered, players, false),
-      afterFirstDeadline: heartbeatOverlap(answered, players, true),
+      beforeFirstDeadline: brief ? null : heartbeatOverlap(answered, players, false),
+      afterFirstDeadline: brief ? null : heartbeatOverlap(answered, players, true),
     },
+    cadence: brief ? null : heartbeatIntervals(game),
+    windows: brief ? null : worstWindows(answered),
     failures: {
       unexpected: failed.length,
       share: answered.length ? failed.length / answered.length : null,
@@ -150,11 +187,7 @@ export function summarize({ requests, propagation, sampling, lockSampleMs, minut
       codes,
     },
     propagationMs: {
-      visibleChange: percentiles(visible.map(({ ms }) => ms)),
-      elimination: percentiles(visible.filter(({ kind }) => kind === 'elimination').map(({ ms }) => ms)),
-      phase: percentiles(visible.filter(({ kind }) => kind === 'phase').map(({ ms }) => ms)),
-      lobby: percentiles(visible.filter(({ kind }) => kind === 'lobby').map(({ ms }) => ms)),
-      reveal: percentiles(propagation.filter(({ kind }) => kind === 'reveal').map(({ ms }) => ms)),
+      elimination: delays('elimination'), phase: delays('phase'), lobby: delays('lobby'), reveal: delays('reveal'),
     },
     bytes: {
       meanRequestBody: mean(answered.map(record => record.requestBytes)),

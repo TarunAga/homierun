@@ -217,7 +217,7 @@ export class Phone {
     const now = performance.now()
     if (now - this.lastBeat < 1000 || !this.lobbyId) return null
     this.lastBeat = now
-    return { game: this.lobbyId, afterDeadline: Number.isFinite(this.passed) }
+    return { game: this.lobbyId, phone: this.index, afterDeadline: Number.isFinite(this.passed) }
   }
 
   nearDeadline(now: number) {

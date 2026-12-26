@@ -53,10 +53,10 @@ export interface GameResult {
   lobbyId: string
   players: number
   startedAt: number
+  finishedAt: number
   roundOneEndsAt: number
   propagation: Propagation[]
   ledger: GameLedger
-  finished: boolean
   stopped: boolean
   reloaded: boolean
 }
@@ -84,8 +84,8 @@ Promise<GameResult> {
     return { x: reach * Math.cos(angle), y: reach * Math.sin(angle) }
   }
   const result: GameResult = {
-    lobbyId: '', players: phones.length, startedAt: 0, roundOneEndsAt: 0,
-    propagation: [], ledger, finished: false, stopped: false, reloaded: false,
+    lobbyId: '', players: phones.length, startedAt: 0, finishedAt: 0, roundOneEndsAt: 0,
+    propagation: [], ledger, stopped: false, reloaded: false,
   }
   const background: Promise<unknown>[] = []
   let ticker: ReturnType<typeof setInterval> | undefined
@@ -163,7 +163,7 @@ Promise<GameResult> {
       }
       await pause(200)
     }
-    result.finished = true
+    result.finishedAt = world.clock.at()
   } finally {
     clearInterval(ticker)
     await Promise.allSettled(background)
