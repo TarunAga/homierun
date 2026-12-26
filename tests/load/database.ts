@@ -1,0 +1,222 @@
+// Reads the local database beside the load: lock waits, connections, processor time, jobs and table sizes.
+// Every command is a separate process, because waiting for one here would hold up the simulated phones.
+import { spawn, type ChildProcess } from 'node:child_process'
+import type { LockWait } from './metrics'
+import { Refusal } from './target'
+
+const sampler = 'homierun-load-sampler'
+export const lockSampleMs = 50
+
+function run(command: string, args: string[], input = ''): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { windowsHide: true })
+    let out = ''
+    let errors = ''
+    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk })
+    child.on('error', reject)
+    child.stdin.on('error', () => {})
+    child.on('close', code => code === 0 ? resolve(out.trim())
+      : reject(new Error(`${command} failed: ${errors.trim().split('\n').at(-1)?.slice(0, 300) ?? code}`)))
+    child.stdin.end(input)
+  })
+}
+
+export function list(ids: readonly string[]) {
+  if (!ids.every(id => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))) throw new Error('Expected IDs.')
+  return `array[${ids.map(id => `'${id}'`).join(',')}]::uuid[]`
+}
+
+export interface GameFacts {
+  lobby: string
+  status: string
+  revision: number
+  matches: number
+  taggers: number
+  /** Seats with more than one outcome. */
+  repeated: number
+  /** Outcomes recorded outside the round that they belong to. */
+  late: number
+  sealed: number
+  positions: number
+}
+
+export interface Health {
+  alerts: string[]
+  tables: Record<string, { rows: number; bytes: number }>
+}
+
+interface Tick { connections: number; active: number }
+
+export class Database {
+  private readonly container: string
+  private readonly children: ChildProcess[] = []
+  private readonly open = new Map<number, { start: number; last: number; type: string }>()
+  private readonly holds: { from: number; to: number }[] = []
+  private waits: (LockWait & { start: number })[] = []
+  private ticks: Tick[] = []
+  private processor = new Map<string, number[]>()
+
+  constructor(private readonly project: string) {
+    this.container = `supabase_db_${project}`
+  }
+
+  /** The port must belong to this checkout's own gateway and not to a tunnel that listens there. */
+  async confirm(apiPort: number) {
+    const ports = await run('docker', ['port', `supabase_kong_${this.project}`]).catch(() => '')
+    if (!ports.split('\n').some(line => line.trim().endsWith(`:${apiPort}`))) {
+      throw new Refusal('The local stack of this checkout is not running on this port.')
+    }
+    await this.query('select 1;')
+  }
+
+  query(sql: string) {
+    return run('docker', ['exec', '-i', this.container, 'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt',
+      '-v', 'ON_ERROR_STOP=1'], sql)
+  }
+
+  private async json<T>(sql: string) { return JSON.parse(await this.query(sql)) as T }
+
+  health() { return this.json<Health>('select game.health();') }
+
+  admission() {
+    return this.json<{ open: boolean; max: number }>(
+      `select json_build_object('open', is_open, 'max', max_live) from game.admission;`)
+  }
+
+  setAdmission(open: boolean, max: number) {
+    return this.query(`select * from game.set_admission(${open}, ${Math.trunc(max)});`)
+  }
+
+  /** Runs of the minute job since a server time in seconds. */
+  jobs(since: number) {
+    return this.json<{ runs: number; failed: number; slowestMs: number | null; meanMs: number | null }>(`
+      select json_build_object('runs', count(*), 'failed', count(*) filter (where status = 'failed'),
+        'slowestMs', round(1000 * max(extract(epoch from end_time - start_time)), 1),
+        'meanMs', round(1000 * avg(extract(epoch from end_time - start_time)), 1))
+      from cron.job_run_details join cron.job using (jobid)
+      where jobname = 'homierun-minute' and start_time >= to_timestamp(${since}) and end_time is not null;`)
+  }
+
+  /** Time that Postgres itself spent on one operation, from the start of its statistics. */
+  statements(operation: string) {
+    return this.json<{ calls: number; ms: number }>(`
+      select json_build_object('calls', coalesce(sum(calls), 0), 'ms', coalesce(sum(total_exec_time), 0))
+      from extensions.pg_stat_statements where query like '%"${operation}"(%' and query like '%pgrst%';`)
+  }
+
+  games(ids: readonly string[]) {
+    return this.json<GameFacts[]>(`select coalesce(json_agg(json_build_object('lobby', l.id, 'status', l.status,
+        'revision', l.revision,
+        'matches', (select count(*) from game.matches m where m.lobby_id = l.id),
+        'taggers', (select count(*) from game.assignments a where a.lobby_id = l.id and a.role = 'tagger'),
+        'repeated', (select count(*) from (select from game.outcomes o join game.matches m on m.id = o.match_id
+          where m.lobby_id = l.id group by o.seat_id having count(*) > 1) x),
+        'late', (select count(*) from game.outcomes o join game.matches m on m.id = o.match_id
+          join game.rounds r on r.match_id = o.match_id and r.round_index = o.round_index
+          where m.lobby_id = l.id and o.reason in ('caught','disqualified')
+            and not (o.decided_at >= r.starts_at and o.decided_at < r.ends_at)),
+        'sealed', (select count(*) from game.outcomes o join game.matches m on m.id = o.match_id
+          where m.lobby_id = l.id and o.round_index = 1 and o.reason in ('caught','disqualified')),
+        'positions', (select count(*) from game.latest_fixes f join game.matches m on m.id = f.match_id
+          where m.lobby_id = l.id))), '[]')
+      from game.lobbies l where l.id = any (${list(ids)});`)
+  }
+
+  /** Keeps one lobby busy, so that its phones have to queue. Its waits are left out of the budget. */
+  async hold(lobby: string, seconds: number) {
+    const lines = (await this.query(`select extract(epoch from clock_timestamp()); begin;
+      select 'locked' from game.lobbies where id = any (${list([lobby])}) for update;
+      select pg_sleep(${seconds}); commit; select extract(epoch from clock_timestamp());`)).split('\n')
+    this.holds.push({ from: Number(lines[0]), to: Number(lines.at(-1)) })
+    return lines.includes('locked')
+  }
+
+  async remove(guests: readonly string[], lobbies: readonly string[]) {
+    // Guests keep a seat until their lobby is gone, whichever lobby that is.
+    await this.query(`begin;
+      delete from game.lobbies where id = any (${list(lobbies)})
+        or id in (select lobby_id from game.members where guest_id = any (${list(guests)}));
+      delete from auth.users where id = any (${list(guests)}) and is_anonymous; commit;`)
+    return Number(await this.query(`select count(*) from auth.users where id = any (${list(guests)});`))
+  }
+
+  async startSampling() {
+    await this.stopSampler()
+    const locks = spawn('docker', ['exec', '-i', '-e', `PGAPPNAME=${sampler}`, this.container,
+      'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt'], { windowsHide: true })
+    this.children.push(locks)
+    this.lines(locks, line => this.tick(line))
+    locks.stdin!.end(`select extract(epoch from clock_timestamp()),
+      (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'),
+      (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'
+        and state = 'active'),
+      (select coalesce(json_agg(json_build_array(pid, extract(epoch from waitstart), locktype)), '[]')
+        from pg_locks where not granted and waitstart is not null) \\watch i=${lockSampleMs / 1000}\n`)
+
+    const containers = ['db', 'rest', 'auth', 'kong'].map(part => `supabase_${part}_${this.project}`)
+    const stats = spawn('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}', ...containers], { windowsHide: true })
+    this.children.push(stats)
+    this.lines(stats, line => {
+      const found = /supabase_(db|rest|auth|kong)_\S+ ([\d.]+)%/.exec(line)
+      if (found) this.processor.set(found[1]!, [...this.processor.get(found[1]!) ?? [], Number(found[2])])
+    })
+  }
+
+  private lines(child: ChildProcess, take: (line: string) => void) {
+    let rest = ''
+    child.on('error', () => {})
+    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      const parts = (rest + chunk).split('\n')
+      rest = parts.pop() ?? ''
+      parts.forEach(take)
+    })
+  }
+
+  tick(line: string) {
+    const [now, connections, active, waits] = line.split('|')
+    if (!waits?.startsWith('[')) return
+    this.ticks.push({ connections: Number(connections), active: Number(active) })
+    const at = Number(now)
+    for (const [pid, start, type] of JSON.parse(waits) as [number, number, string][]) {
+      const known = this.open.get(pid)
+      // A request can queue for the row and then for its owner. Count such a pair as one wait.
+      if (known && start - known.last <= 2 * lockSampleMs / 1000) {
+        known.last = at
+        continue
+      }
+      if (known) this.close(known)
+      this.open.set(pid, { start, last: at, type })
+    }
+  }
+
+  private close({ start, last, type }: { start: number; last: number; type: string }) {
+    this.waits.push({ start, ms: Math.max(0, last - start) * 1000, type })
+  }
+
+  /** Everything sampled since the last call. */
+  drain() {
+    for (const wait of this.open.values()) this.close(wait)
+    this.open.clear()
+    const held = (start: number) => this.holds.some(({ from, to }) => start >= from - 0.1 && start <= to + 0.1)
+    const result = {
+      waits: this.waits.filter(({ start }) => !held(start)).map(({ ms, type }) => ({ ms, type })),
+      ticks: this.ticks,
+      processor: Object.fromEntries(this.processor),
+    }
+    this.waits = []
+    this.ticks = []
+    this.processor = new Map()
+    return result
+  }
+
+  private async stopSampler() {
+    // Closing our end does not stop a client that runs inside the container.
+    await this.query(`select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '${sampler}';`)
+  }
+
+  async stop() {
+    await this.stopSampler().catch(() => {})
+    for (const child of this.children.splice(0)) child.kill()
+  }
+}
