@@ -227,10 +227,10 @@ begin
       'caught', (select jsonb_agg(jsonb_build_object('seatId', s.seat_id, 'until', game.wire_time(s.offer_until)) order by s.seat_id)
         from game.snitches s where s.match_id = m.id and s.tagger_seat_id = p_seat_id and s.answered_at is null
           and s.offer_until > p_now and not game.is_out(m.id, s.seat_id)),
-      'blocked', (select jsonb_agg(jsonb_build_object('seatId', b.seat_id, 'until', game.wire_time(b.safe_until)) order by b.seat_id)
-        from (select s.seat_id, s.answered_at + interval '20 seconds' as safe_until from game.snitches s
+      'blocked', (select jsonb_agg(jsonb_build_object('seatId', b.seat_id, 'until', game.wire_time(b.safe_until), 'by', b.reason) order by b.seat_id)
+        from (select s.seat_id, s.answered_at + interval '20 seconds' as safe_until, 'snitch' as reason from game.snitches s
             where s.match_id = m.id and s.tagger_seat_id = p_seat_id
-          union select t.seat_id, t.safe_until from game.taunts t where t.match_id = m.id and t.used_on = p_seat_id) b
+          union all select t.seat_id, t.safe_until, 'shield' from game.taunts t where t.match_id = m.id and t.used_on = p_seat_id) b
         where b.safe_until > p_now and not game.is_out(m.id, b.seat_id)),
       'clues', (select jsonb_agg(jsonb_build_object('kind', c.kind, 'seatId', c.about_seat_id, 'sound', c.sound,
           'direction', c.direction, 'aboutM', c.about_m, 'until', game.wire_time(c.shown_until)) order by c.kind, c.about_seat_id)

@@ -157,6 +157,7 @@ export function createMatchController({
   let lastKey: string | null = null
   // The last reply's moves. The state holds what is still true of them.
   let moves: Moves | null = null
+  let movesAt = ''
   // Kept after an unclear failure, so that a second press repeats the command instead of adding one.
   let moveCommand: { key: string, requestId: string } | null = null
   let problemUntil = 0
@@ -357,7 +358,10 @@ export function createMatchController({
     else if (!state.snapshot) return
     const boxes = 'boxes' in reply ? reply.boxes ?? null : null
     const box = boxNews(before, boxes, state.snapshot)
-    const nextMoves = 'moves' in reply ? reply.moves ?? null : null
+    // A sync that the server handled before a move can still arrive after it, with the same revision.
+    const late = reply.serverNow < movesAt
+    const nextMoves = late ? moves : 'moves' in reply ? reply.moves ?? null : null
+    if (!late) movesAt = reply.serverNow
     const move = moveNews(moves, nextMoves, state.snapshot)
     moves = nextMoves
     const news = { text: [box?.text, move?.text].filter(Boolean).join(' '), cues: [box?.cue, ...move?.cues ?? []] }
@@ -472,7 +476,8 @@ export function createMatchController({
   async function play(move: Move, sound: TauntSound = 'laugh') {
     // A player who stopped sharing may still answer an offer.
     if (state.moving || !isLive(state.snapshot) || !isEligible(state.snapshot) || state.connection === 'gone') return
-    const key = move === 'taunt' ? move + sound : move
+    // A later round is a new occasion, even for the same taunt.
+    const key = [phaseKey(state.snapshot), move, move === 'taunt' && sound].join()
     if (moveCommand?.key !== key) moveCommand = { key, requestId: createId() }
     const input = { lobbyId, requestId: moveCommand.requestId }
     update({ moving: move, moveProblem: null })

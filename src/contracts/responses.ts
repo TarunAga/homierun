@@ -139,7 +139,7 @@ const movesSchema = z.union([
     /** Hiders who are deciding whether to snitch. */
     caught: z.array(timed).min(1).optional(),
     /** Hiders this tagger cannot catch until then. */
-    blocked: z.array(timed).min(1).optional(),
+    blocked: z.array(timed.extend({ by: z.enum(['snitch', 'shield']) })).min(1).optional(),
     clues: z.array(z.discriminatedUnion('kind', [
       z.strictObject({ ...place, kind: z.literal('snitch'), sound: z.null() }),
       z.strictObject({ ...place, kind: z.literal('taunt'), sound: tauntSoundSchema }),

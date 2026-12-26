@@ -164,20 +164,21 @@ function Live({ state, snapshot, controller, ports, output }: {
   const status = useRef<HTMLDivElement>(null)
   const spectator = viewKind(snapshot) === 'spectator'
   const { pocket, needsConsent } = state
+  const offered = Boolean(state.moves?.offer)
   const stopped = state.stopped !== 'no'
-  const shown = useRef<{ pocket: boolean, stopped: boolean, spectator: boolean, needsConsent: boolean }>(null)
+  const shown = useRef<{ pocket: boolean, stopped: boolean, spectator: boolean, needsConsent: boolean, offered: boolean }>(null)
   useEffect(() => {
     const before = shown.current
-    shown.current = { pocket, stopped, spectator, needsConsent }
+    shown.current = { pocket, stopped, spectator, needsConsent, offered }
     if (!before) return
     // Each of these removes the control the player just used, which drops focus to the body.
     const left = before.pocket && !pocket
     const removed = left || before.stopped !== stopped || (!before.spectator && spectator)
-      || (before.needsConsent && !needsConsent)
+      || (before.needsConsent && !needsConsent) || (before.offered && !offered)
     if (!removed || (document.activeElement && document.activeElement !== document.body)) return
     const target = (left && pocketButton.current) || status.current || heading.current
     target?.focus()
-  }, [pocket, stopped, spectator, needsConsent])
+  }, [pocket, stopped, spectator, needsConsent, offered])
 
   const sharing = !spectator && !stopped
   const edge = edgeInfo({
@@ -224,7 +225,7 @@ function Live({ state, snapshot, controller, ports, output }: {
 
       {sharing && <MoveStatus state={state} snapshot={snapshot} />}
       {sharing && <BoxStatus state={state} snapshot={snapshot} />}
-      {sharing && <Taunt state={state} controller={controller} />}
+      {sharing && <Taunt state={state} snapshot={snapshot} controller={controller} />}
 
       {sharing && state.needsConsent && <div className="match__card">
         <LocationPermission permission={state.permission} onEnable={controller.shareLocation} />

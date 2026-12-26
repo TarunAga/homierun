@@ -228,6 +228,28 @@ describe('snitching and taunts', () => {
     expect(app.loop.refreshed).toBe(3)
   })
 
+  it('sends a new command for the same taunt in the next round', async () => {
+    const app = await live({}, active)
+    app.call.mockRejectedValue(new TransportError('NETWORK'))
+    await app.controller.play('taunt', 'laugh')
+    await app.controller.play('taunt', 'laugh')
+    await app.receive({ ...active, roundIndex: 3, revision: active.revision + 2 })
+    await app.controller.play('taunt', 'laugh')
+    const [first, again, next] = plays(app).map(input => input.requestId)
+    expect(again).toBe(first)
+    expect(next).not.toBe(first)
+  })
+
+  it('ignores the moves of a sync that the server handled before the answer', async () => {
+    const app = await offered()
+    const old = withMoves({ offer: { seatId, until: at(13) } })
+    await vi.advanceTimersByTimeAsync(500)
+    app.call.mockResolvedValueOnce(withMoves({ safe: { seatId, until: at(20) } }))
+    await app.controller.play('snitch')
+    app.loop.options!.onReply(old)
+    expect(app.controller.getState()).toMatchObject({ moves: { offer: null, safe: { seconds: 20 } }, announcement: expect.stringContaining('You snitched') })
+  })
+
   it('takes a problem away after a while', async () => {
     const app = await live({}, active)
     app.call.mockResolvedValueOnce({ ok: false, code: 'NOT_READY' })

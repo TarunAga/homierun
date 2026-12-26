@@ -107,7 +107,7 @@ Every power works without a tap, because phones are in pockets. Powers use readi
 
 | Topic | Rule |
 | --- | --- |
-| Snitch offer | After the reveal a hider who is caught gets one chance per game to snitch instead of being out, if at least two other hiders are still in play. Their phone shows the choice for about 10 seconds. The server waits 13 seconds, since a phone may hear of it up to 3 seconds late, and never past the end of the round. No answer, or **Accept the catch**, means caught. Leaving the zone meanwhile still counts. |
+| Snitch offer | After the reveal a hider who is caught gets one chance per game to snitch instead of being out, if at least two other hiders are still in play and not deciding themselves. Their phone shows the choice for about 10 seconds. The server waits 13 seconds, since a phone may hear of it up to 3 seconds late, and never past the end of the round. No answer, or **Accept the catch**, means caught. Leaving the zone meanwhile still counts. |
 | Snitching | The server picks one of the other hiders at random and prefers one with a usable reading. Only the tagger who made the catch learns that hider's name, the compass direction in eight steps and the distance to the nearest 20 m, all as of that moment. The clue stays for 30 seconds. |
 | Head start | The snitch cannot be caught for 20 seconds. The tagger's phone counts down with them. |
 | Being snitched on | That hider's phone warns “Someone snitched on you” for 30 seconds. It never says who. Nobody else hears of any of it. |

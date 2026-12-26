@@ -54,7 +54,7 @@ W11 creates the real providers once per page in [src/app/game.ts](src/app/game.t
 | Caller | Keys |
 | --- | --- |
 | Hider | `offer` (caught, choose by then), `safe` (cannot be caught until then), `snitchedOn` (a time and no name), `taunt` (`ready`, `shield`, `shieldAt`) |
-| Tagger | `caught` (hiders who are deciding), `blocked` (hiders this tagger cannot catch until then), `clues` (whom, `direction`, `aboutM`; both null when the server had no good reading of both players) |
+| Tagger | `caught` (hiders who are deciding), `blocked` (hiders this tagger cannot catch until then, `by` a `snitch` or a `shield`), `clues` (whom, `direction`, `aboutM`; both null when the server had no good reading of both players) |
 
 - `game.use_shield` and `game.box_safe` keep the names that `score_fix` calls. They now cover everything that holds a catch off, including an open offer.
 - `game.advance` first records the offers that ran out, each at its own end time. So `outcomes.decided_at` can be a few seconds before the transaction that writes it.

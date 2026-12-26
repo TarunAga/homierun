@@ -53,7 +53,7 @@ select is(scoring_test.sync(24, i, 40) ? 'moves', false, 'Round one shows nothin
 select is(pg_temp.move(24, i, 40, m, case m when 'taunt' then 'laugh' end), '{"ok":false,"code":"PHASE_CHANGED"}', format('Player %s cannot %s in round one', i, m))
   from generate_series(1, 3) i, unnest(array['snitch','accept','taunt']) m;
 select is(pg_temp.meet(9, 1, 40, 1), '01 caught', 'A secret catch counts at once');
-select is((select count(*) from game.snitches), 0::bigint, 'Without an offer');
+select is((select count(*) from game.snitches where seat_id = clock_test.seat(9, 1)), 0::bigint, 'Without an offer');
 select is(pg_temp.move(9, 1, 50, 'snitch'), '{"ok":false,"code":"PHASE_CHANGED"}', 'And without a hint');
 select is(pg_temp.moves(9, 1, 335, null), '{}', 'A spectator hears nothing');
 select is(pg_temp.moves(9, 3, 335, null), '{}', 'Nothing to say yet');
@@ -83,7 +83,7 @@ select is(reply -> 'ok', 'true', 'Snitched') from answer;
 select is(reply -> 'moves', jsonb_build_object('safe',
   jsonb_build_object('seatId', clock_test.seat(2, 2), 'until', pg_temp.time(2, 395))), 'A head start of 20 seconds') from answer;
 select is(pg_temp.moves(2, 2, 376), jsonb_build_object(
-  'blocked', jsonb_build_array(jsonb_build_object('seatId', clock_test.seat(2, 1), 'until', pg_temp.time(2, 395))),
+  'blocked', jsonb_build_array(jsonb_build_object('seatId', clock_test.seat(2, 1), 'until', pg_temp.time(2, 395), 'by', 'snitch')),
   'clues', jsonb_build_array(jsonb_build_object('kind', 'snitch', 'seatId', clock_test.seat(2, 3), 'sound', null,
     'direction', 'north', 'aboutM', 80, 'until', pg_temp.time(2, 405)))), 'The tagger gets a rough position');
 select is(pg_temp.moves(2, 3, 376), jsonb_build_object('snitchedOn', jsonb_build_object('until', pg_temp.time(2, 405))), 'The other hider is warned');
@@ -176,7 +176,7 @@ select is(pg_temp.meet(10, 1, 470), 'none', 'It takes the catch');
 select is(pg_temp.moves(10, 1, 474), jsonb_build_object('safe', jsonb_build_object('seatId', clock_test.seat(10, 2), 'until', pg_temp.time(10, 503)),
   'taunt', '{"ready":false,"shield":"none","shieldAt":null}'::jsonb), 'Safe for 30 seconds');
 select is(pg_temp.moves(10, 2, 474), jsonb_build_object('blocked', jsonb_build_array(jsonb_build_object('seatId', clock_test.seat(10, 1),
-  'until', pg_temp.time(10, 503)))), 'The tagger is told');
+  'until', pg_temp.time(10, 503), 'by', 'shield'))), 'The tagger is told');
 select is(pg_temp.meet(10, 1, 490), 'none', 'Still safe');
 select is(pg_temp.meet(10, 1, 505), '01 caught', 'It works once, and there is no offer without snitching');
 

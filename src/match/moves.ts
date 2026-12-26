@@ -81,9 +81,9 @@ export function moveNews(before: Moves | null, after: Moves | null, snapshot: Sn
   for (const { seatId } of after.caught ?? []) {
     if (!has(before.caught, seatId)) say(`You caught ${name(seatId)}. They can still snitch on somebody.`, 'caught')
   }
-  for (const { seatId } of after.blocked ?? []) {
+  for (const { seatId, by } of after.blocked ?? []) {
     if (has(before.blocked, seatId)) continue
-    if (has(before.caught, seatId)) say(`${name(seatId)} snitched.`)
+    if (by === 'snitch') say(`${name(seatId)} snitched.`)
     else say(`${name(seatId)} was protected by a shield.`, 'shield')
   }
   for (const clue of after.clues ?? []) {

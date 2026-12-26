@@ -35,8 +35,12 @@
 .match .match__snitch, .pocket .pocket__hold.match__snitch {
   min-height: 88px; font-size: 1.4rem; font-weight: 700; background: #ffd45c; color: #102922; border-color: #ffd45c;
 }
-.pocket .match__offer { background: #050706 }
+.pocket .match__offer { position: static; z-index: auto; background: #050706 }
 .match__snitch .pocket__progress { background: #c98f00 }
+@media (max-height: 480px) {
+  .match__offer { grid-template-columns: 1fr 1fr }
+  .match__offer p { grid-column: 1 / -1 }
+}
 /* The list doubles as the map key: solid current zone, dashed next zone. */
 .match__zones li::before {
   content: ''; display: inline-block; width: 1.3rem; margin-right: .5rem;

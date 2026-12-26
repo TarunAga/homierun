@@ -14,7 +14,11 @@ export function PocketMode({ state, snapshot, edge, controller }: {
   controller: MatchController
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { heading.current?.focus() }, [])
+  const offered = Boolean(state.moves?.offer)
+  useEffect(() => {
+    // On opening, and when the answered offer takes the focused button away. Escape needs focus in here.
+    if (!offered && (!document.activeElement?.closest('.pocket'))) heading.current?.focus()
+  }, [offered])
   useEffect(() => {
     // A swipe in a pocket must not scroll the page underneath or pull it to refresh.
     const { style } = document.documentElement

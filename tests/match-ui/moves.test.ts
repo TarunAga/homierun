@@ -15,7 +15,7 @@ describe('what still holds', () => {
   it('drops everything whose time is up, or unknown after a hidden spell', () => {
     const moves: Moves = {
       offer: { seatId: aster, until }, safe: { seatId: aster, until: later }, snitchedOn: { until },
-      caught: [{ seatId: birch, until }, { seatId: cedar, until: later }], blocked: [{ seatId: birch, until }],
+      caught: [{ seatId: birch, until }, { seatId: cedar, until: later }], blocked: [{ seatId: birch, until, by: 'shield' }],
       clues: [{ ...clue, kind: 'snitch', sound: null }],
     }
     expect(movesNow(moves, at => at === later ? 9 : null)).toEqual({
@@ -28,7 +28,7 @@ describe('what still holds', () => {
 
   it('reads as sentences', () => {
     const lines = moveStatus(active, movesNow({
-      caught: [{ seatId: cedar, until }], blocked: [{ seatId: birch, until }],
+      caught: [{ seatId: cedar, until }], blocked: [{ seatId: birch, until, by: 'snitch' }],
       clues: [{ ...clue, kind: 'snitch', sound: null }, { ...clue, kind: 'taunt', sound: 'laugh' }],
     }, () => 1))
     expect(lines).toEqual([
@@ -62,11 +62,13 @@ describe('news', () => {
 
   it('tells a tagger about a caught hider, the snitch and a taunt, once each', () => {
     const caught: Moves = { caught: [{ seatId: cedar, until }] }
-    const snitched: Moves = { blocked: [{ seatId: cedar, until }], clues: [{ ...clue, kind: 'snitch', sound: null }] }
+    const snitched: Moves = { blocked: [{ seatId: cedar, until, by: 'snitch' }], clues: [{ ...clue, kind: 'snitch', sound: null }] }
     expect(news({}, caught)).toEqual({ text: 'You caught Cedar. They can still snitch on somebody.', cues: ['caught'] })
     expect(news(caught, snitched)).toEqual({
       text: 'Cedar snitched. Birch was given away: northeast, about 80 m away.', cues: ['caught'] })
-    expect(news({}, { blocked: [{ seatId: cedar, until }] })).toEqual({ text: 'Cedar was protected by a shield.', cues: ['shield'] })
+    // The tagger may never see the offer when the answer is quick.
+    expect(news({}, snitched)?.text).toMatch(/^Cedar snitched/)
+    expect(news({}, { blocked: [{ seatId: cedar, until, by: 'shield' }] })).toEqual({ text: 'Cedar was protected by a shield.', cues: ['shield'] })
     const taunted: Moves = { clues: [{ ...clue, kind: 'taunt', sound: 'chicken' }] }
     expect(news({}, taunted)?.cues).toEqual(['chicken'])
     expect(news(taunted, taunted)).toBeNull()

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TauntSound } from '../contracts'
 import type { MatchController, MatchState } from './controller'
 import { HoldButton } from './HoldButton'
@@ -18,10 +18,14 @@ export function MoveStatus({ state, snapshot }: Props) {
 
 /** The choice of a hider who was just caught. In a pocket, both answers take a steady press. */
 export function Offer({ state, snapshot, controller, hold = false }: Props & { controller: MatchController, hold?: boolean }) {
+  const card = useRef<HTMLElement>(null)
   const offer = state.moves?.offer
+  const open = Boolean(offer)
+  // On a short screen the player may have scrolled past the place where it appears.
+  useEffect(() => { if (open && hold) card.current?.closest('.pocket')?.scrollTo(0, 0) }, [open, hold])
   if (!offer) return null
   const busy = state.moving !== null
-  return <section className="match__offer" aria-label="You are caught">
+  return <section className="match__offer" ref={card} aria-label="You are caught">
     <p><strong>{playerName(snapshot, offer.seatId)} caught you</strong><br />
       {offer.seconds} {offer.seconds === 1 ? 'second' : 'seconds'} to choose</p>
     {hold
@@ -40,16 +44,18 @@ export function Offer({ state, snapshot, controller, hold = false }: Props & { c
   </section>
 }
 
-export function Taunt({ state, controller }: { state: MatchState, controller: MatchController }) {
-  const [open, setOpen] = useState(false)
+export function Taunt({ state, snapshot, controller }: Props & { controller: MatchController }) {
+  // Belongs to one round, so that the choice does not stand open in the next one.
+  const round = 'roundIndex' in snapshot ? snapshot.roundIndex : null
+  const [openIn, setOpenIn] = useState<number | null>(null)
   const taunt = state.moves?.taunt
   if (!taunt || state.moves?.offer) return null
-  const choosing = open && taunt.ready
+  const choosing = openIn !== null && openIn === round && taunt.ready
   return <section className="match__card" aria-label="Taunt">
     {taunt.shield === 'held' && <p><strong>Shield from a taunt.</strong> It blocks the next catch by itself.</p>}
     {taunt.shield === 'earning' && <p><strong>Shield{taunt.seconds ? ` in ${formatSeconds(taunt.seconds)}` : ''}.</strong> Don’t get caught
       until then.</p>}
-    <button type="button" aria-expanded={choosing} disabled={!taunt.ready} onClick={() => setOpen(!open)}>
+    <button type="button" aria-expanded={choosing} disabled={!taunt.ready} onClick={() => setOpenIn(choosing ? null : round)}>
       {choosing ? 'Cancel' : 'Taunt the taggers'}
     </button>
     <p>{taunt.ready

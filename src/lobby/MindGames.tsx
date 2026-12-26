@@ -3,7 +3,7 @@ import type { Draft, Errors } from './settingsDraft'
 
 const rules = {
   snitch: { label: 'Snitching',
-    text: 'After the reveal, a caught hider can snitch once instead of being out, while two others are still in. The tagger then sees a random '
+    text: 'After the reveal, a caught hider can snitch once instead of being out, as long as two uncaught teammates remain. The tagger then sees a random '
       + 'teammate’s name, direction and rough distance. That teammate is warned, but not told who did it.' },
   taunt: { label: 'Taunts',
     text: 'After the reveal, a hider can taunt once per round. Every tagger then sees their name, direction and '
