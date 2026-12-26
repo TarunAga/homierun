@@ -108,6 +108,14 @@ test('waiting room: settings, leadership, replaced invites, leaving and cancelli
     await expect(pine.button('Create new invite')).toBeVisible()
     await expect(oak.page.getByTestId('join-code')).toHaveCount(0)
 
+    // Refusing location keeps the seat, explains itself and recovers.
+    await rowan.context.clearPermissions()
+    await rowan.page.reload()
+    await rowan.button(/^(Enable|Retry) location$/).click()
+    await expect(rowan.page.getByText('Location permission was denied.')).toBeVisible()
+    await rowan.expectGps(0)
+    await rowan.shot('permission-denied')
+    await rowan.context.grantPermissions(['geolocation'])
     await rowan.ready()
     await rowan.expectGps(1)
     await rowan.button('Leave lobby').click()

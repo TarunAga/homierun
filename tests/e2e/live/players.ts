@@ -1,4 +1,4 @@
-import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 
 /** Synthetic play area on the equator. Positions are metres from its centre. */
 export const centre = { lat: 0, lng: 0 }
@@ -15,12 +15,22 @@ export class Player {
   /** Every URL and request body this phone sent, to check where an invite went. */
   readonly sent: string[] = []
   readonly errors: string[] = []
+  /** The most sync requests this phone ever had open at once. */
+  mostSyncs = 0
   private position = { north: 0, east: 0, accuracy: 5 }
   private timer: ReturnType<typeof setInterval>
 
   private constructor(readonly name: string, readonly context: BrowserContext, readonly page: Page) {
     page.on('pageerror', error => this.errors.push(error.message))
     page.on('request', request => this.sent.push(request.url() + ' ' + (request.postData() ?? '')))
+    const syncs = new Set<Request>()
+    page.on('request', request => {
+      if (!request.url().endsWith('/rpc/sync_v1') || request.method() !== 'POST') return
+      syncs.add(request)
+      this.mostSyncs = Math.max(this.mostSyncs, syncs.size)
+    })
+    page.on('requestfinished', request => { syncs.delete(request) })
+    page.on('requestfailed', request => { syncs.delete(request) })
     page.on('response', async response => {
       const rpc = /\/rpc\/(\w+)$/.exec(response.url())?.[1]
       if (!rpc || response.request().method() !== 'POST') return
