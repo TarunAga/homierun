@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createDeviceStore, deviceStore, isStopRemembered, rememberStop } from '../../src/location/consent'
+import { createDeviceStore, deviceStore } from '../../src/deviceStore'
+import { isStopRemembered, rememberStop } from '../../src/location/consent'
 
 /** A page whose localStorage is replaced by this one. */
 function browser(localStorage: Partial<Storage> | (() => never)) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { MapView } from '../contracts'
-import { deviceStore } from '../location/consent'
+import { deviceStore } from '../deviceStore'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import {
   createMatchController, type MatchController, type MatchPorts, type MatchState, type MatchStorage,

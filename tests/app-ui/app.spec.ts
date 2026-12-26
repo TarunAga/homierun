@@ -17,7 +17,9 @@ const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers
 
 /** Answers for the hosted project and the human check. Anything else outside the app is recorded and blocked. */
 async function hosted(page: Page, { signedIn = false, blocked = false, server = createFakeServer(lobby) } = {}) {
-  const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[], refused: [] as string[] }
+  const seen = { signups: [] as unknown[], checks: 0, unexpected: [] as string[], urls: [] as string[], refused: [] as string[],
+    /** While true, nothing reaches the hosted project. */
+    down: false, renewals: 0 }
   page.on('console', message => { if (/Content Security Policy/i.test(message.text())) seen.refused.push(message.text()) })
   await page.route('**/*', async route => {
     const request = route.request()
@@ -34,10 +36,17 @@ async function hosted(page: Page, { signedIn = false, blocked = false, server = 
         : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' })
     }
     if (url.hostname === 'project.example.test') {
+      if (seen.down) return route.abort()
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors })
       if (url.pathname === '/auth/v1/signup') {
         seen.signups.push(request.postDataJSON())
         return route.fulfill({ json: session, headers: cors })
+      }
+      if (url.pathname === '/auth/v1/token') {
+        seen.renewals++
+        // Short-lived, so that a test can outlast it.
+        const expires_at = Math.floor(Date.now() / 1000) + 8
+        return route.fulfill({ json: { ...session, expires_in: 8, expires_at }, headers: cors })
       }
       const name = /^\/rest\/v1\/rpc\/(\w+)$/.exec(url.pathname)?.[1]
       if (name) {
@@ -326,4 +335,26 @@ test('a browser without JavaScript is told what is missing', async ({ browser })
   await expect(page.locator('noscript p')).toBeVisible()
   await expect(page.locator('noscript p')).toHaveText(/HomieRun needs JavaScript/)
   await context.close()
+})
+
+test('a session that expires without signal is a lost connection, and play resumes with the signal', async ({ page }) => {
+  const { seen, server } = await hosted(page)
+  await page.addInitScript(value => { localStorage['sb-project-auth-token'] ??= value },
+    JSON.stringify({ ...session, expires_at: 1 }))
+  server.lobby = { ...snapshots.dispersal } as never
+  await page.goto('/match/' + lobby.lobbyId)
+  await expect(page.getByRole('heading', { name: 'Spread out' })).toBeVisible()
+  expect(seen.renewals).toBeGreaterThan(0)
+  seen.down = true
+  const lost = page.getByText('Can’t reach the game server. Reconnecting…')
+  await expect(lost).toBeVisible({ timeout: 6_000 })
+  // Long enough for the session to run out.
+  for (let i = 0; i < 24; i++) {
+    await page.waitForTimeout(500)
+    await expect(page.getByText('Couldn’t restore your guest session.')).toHaveCount(0)
+    await expect(lost).toBeVisible()
+  }
+  seen.down = false
+  await expect(lost).toHaveCount(0, { timeout: 5_000 })
+  expect(seen.signups).toEqual([])
 })

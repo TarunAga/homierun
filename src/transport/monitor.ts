@@ -19,6 +19,7 @@ export function createMonitor(transport: Transport, nowMs: () => number) {
   let detach: (() => void) | undefined
   return function watchLobby({ lobbyId, onReply, onError }: WatchOptions) {
     detach?.()
+    const browser = globalThis.window as Window | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let inFlight: AbortController | undefined
     let stopped = false
@@ -40,6 +41,7 @@ export function createMonitor(transport: Transport, nowMs: () => number) {
       stopped = true
       suspend()
       document.removeEventListener('visibilitychange', visibility)
+      browser?.removeEventListener('online', online)
       if (detach === stop) detach = undefined
     }
 
@@ -50,6 +52,9 @@ export function createMonitor(transport: Transport, nowMs: () => number) {
         void poll()
       }
     }
+
+    // Not every reconnection raises this event, so the heartbeat goes on trying as well.
+    function online() { void poll() }
 
     function schedule(ms: number) {
       clearTimeout(timer)
@@ -116,6 +121,7 @@ export function createMonitor(transport: Transport, nowMs: () => number) {
 
     detach = stop
     document.addEventListener('visibilitychange', visibility)
+    browser?.addEventListener('online', online)
     void poll()
     return {
       stop,
