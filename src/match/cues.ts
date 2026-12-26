@@ -38,9 +38,10 @@ export function createCues(output: CueOutput, nowMs: () => number) {
       return !sound || output.beep(Math.ceil(patterns[kind].length / 2)) ? true : 'blocked' as const
     },
     stop() {
+      // Cancelling a vibration nobody opted into would still count as a call without a tap.
+      if (vibration) output.vibrate([0])
       sound = false
       vibration = false
-      output.vibrate([0])
       output.disableSound()
     },
   }

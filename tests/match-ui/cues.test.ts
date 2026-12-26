@@ -33,7 +33,9 @@ it('throttles each repeated cue on its own gap', () => {
 
 it('reports blocked playback and cuts off output when stopped', () => {
   const { output, cues } = setup(false)
-  cues.set({ sound: true })
+  cues.stop()
+  expect(output.vibrate).not.toHaveBeenCalled()
+  cues.set({ sound: true, vibration: true })
   expect(cues.emit('end')).toBe('blocked')
   cues.stop()
   expect(output.vibrate).toHaveBeenLastCalledWith([0])

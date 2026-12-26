@@ -284,7 +284,7 @@ export function createMatchController({
     stale = true
     if (next) resumed = true
     else {
-      cueOutput.vibrate([0])
+      if (state.vibration) cueOutput.vibrate([0])
       stopWatching()
     }
     tick()
