@@ -194,5 +194,64 @@ begin
   perform game.clock_release(lobby, 'finished', p_at);
 end $$;
 
+-- Replay each boundary at its persisted time. The next phase owns the exact
+-- deadline. Late callers therefore reach the same state as punctual ones, and
+-- however many boundaries elapsed, readers see one new public revision.
+create function game.advance(p_lobby_id uuid, p_now timestamptz) returns boolean
+language plpgsql set search_path = '' as $$
+declare
+  m game.matches;
+  next_at timestamptz;
+begin
+  select * into m from game.matches where lobby_id = p_lobby_id;
+  if not found or m.deadline is null or p_now is null or p_now < m.deadline then return false; end if;
+
+  while m.deadline <= p_now loop
+    if m.phase = 'active' then
+      perform game.close_coverage(m.id, m.round_index, m.deadline);
+      -- The first round to end publishes roles and accumulated outcomes together.
+      m.revealed_at := coalesce(m.revealed_at, m.deadline);
+      select starts_at into next_at from game.rounds
+        where match_id = m.id and round_index = m.round_index + 1;
+      if next_at is null or not game.clock_hiders_left(m.id) then
+        update game.matches set phase = m.phase, round_index = m.round_index, revealed_at = m.revealed_at
+          where id = m.id;
+        perform game.clock_finish(m.id, m.deadline);
+        exit;
+      end if;
+      m.phase := 'intermission';
+      m.deadline := next_at;
+    else
+      m.phase := 'active';
+      m.round_index := coalesce(m.round_index, 0) + 1;
+      select ends_at into strict m.deadline from game.rounds
+        where match_id = m.id and round_index = m.round_index;
+    end if;
+    perform game.clock_purge(m.id);
+    update game.matches set phase = m.phase, round_index = m.round_index,
+      deadline = m.deadline, revealed_at = m.revealed_at where id = m.id;
+  end loop;
+
+  update game.lobbies set revision = revision + 1 where id = p_lobby_id;
+  return true;
+end $$;
+
+-- Call after advance and after recording outcomes. Deliberately silent before
+-- the reveal, so eliminating every hider early changes nothing observable.
+create function game.settle(p_lobby_id uuid, p_now timestamptz) returns boolean
+language plpgsql set search_path = '' as $$
+declare m game.matches;
+begin
+  select * into m from game.matches where lobby_id = p_lobby_id;
+  if not found or m.deadline is null or m.revealed_at is null
+    or game.clock_hiders_left(m.id) then return false; end if;
+  if m.phase = 'active' then
+    perform game.close_coverage(m.id, m.round_index, p_now);
+  end if;
+  perform game.clock_finish(m.id, p_now);
+  update game.lobbies set revision = revision + 1 where id = p_lobby_id;
+  return true;
+end $$;
+
 set role postgres;
 revoke create on schema game, api from homierun_engine;
