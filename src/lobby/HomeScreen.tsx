@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { nameSchema, type GamePorts, type Settings, type Snapshot } from '../contracts'
 import { createCommandRunner } from './commands'
 import { createLobby, screenPath, type Navigate } from './entry'
@@ -16,31 +16,44 @@ export interface HomeScreenProps {
 export function HomeScreen({ ports, navigate }: HomeScreenProps) {
   const [creating, setCreating] = useState(false)
   const [current, setCurrent] = useState<Snapshot | null>(null)
+  const [refused, setRefused] = useState(0)
 
+  // Look again after leaving Create, and when the server says we are already in a lobby.
   useEffect(() => {
     const controller = new AbortController()
     // A new visitor has no guest session yet; that is not an error worth showing.
     void ports.transport.call('resume_v1', { input: { requestId: crypto.randomUUID() } }, controller.signal)
-      .then(reply => { if (reply.ok && reply.snapshot && !controller.signal.aborted) setCurrent(reply.snapshot) })
+      .then(reply => {
+        if (controller.signal.aborted) return
+        if (reply.ok) setCurrent(reply.snapshot ?? null)
+        else if (reply.code === 'NOT_MEMBER') setCurrent(null)
+      })
       .catch(() => {})
     return () => controller.abort()
-  }, [ports.transport])
+  }, [ports.transport, creating, refused])
 
-  if (creating) return <CreateLobby ports={ports} navigate={navigate} onBack={() => setCreating(false)} />
+  const resume = current && current.phase !== 'cancelled' &&
+    <button type="button" className="lobby-primary" onClick={() => navigate(screenPath(current))}>
+      {current.phase === 'finished' ? 'See your last results' : 'Return to your game'}
+    </button>
+
+  if (creating) {
+    return <CreateLobby ports={ports} navigate={navigate} onBack={() => setCreating(false)}
+      onRefused={() => setRefused(count => count + 1)} resume={resume} />
+  }
   return <Screen title="Stay inside. Stay free.">
     <p>Outdoor tag for 3 to 20 players. The play area shrinks every round.</p>
     <div className="lobby-stack">
-      {current && current.phase !== 'cancelled' &&
-        <button type="button" className="lobby-primary" onClick={() => navigate(screenPath(current))}>
-          {current.phase === 'finished' ? 'See your last results' : 'Return to your game'}
-        </button>}
+      {resume}
       <button type="button" className="lobby-primary" onClick={() => setCreating(true)}>Create a lobby</button>
       <button type="button" onClick={() => navigate('/join')}>Join with a code</button>
     </div>
   </Screen>
 }
 
-function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: () => void }) {
+function CreateLobby({ ports, navigate, onBack, onRefused, resume }: HomeScreenProps & {
+  onBack: () => void, onRefused: () => void, resume: ReactNode
+}) {
   const runner = useMemo(() => createCommandRunner(ports.transport), [ports.transport])
   const invites = useMemo(() => createInviteStore(), [])
   const [name, setName] = useState('')
@@ -66,7 +79,10 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
     if (result.ok) {
       location.stop()
       navigate('/lobby/' + result.lobbyId)
-    } else setProblem(result.message)
+    } else {
+      setProblem(result.message)
+      if (result.code === 'FORBIDDEN') onRefused()
+    }
   }
 
   return <Screen title="Create a lobby">
@@ -80,5 +96,6 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
     {location.active && <button type="button" onClick={location.stop}>
       Stop sharing</button>}
     <Alert>{problem}</Alert>
+    {problem && resume}
   </Screen>
 }

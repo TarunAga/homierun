@@ -343,6 +343,25 @@ test('a late join or create reply does not pull the player back', async ({ page 
   expect(new URL(page.url()).pathname).toBe('/')
 })
 
+test('the way back to a current game appears after Create and after FORBIDDEN', async ({ page }) => {
+  await page.goto('/')
+  const back = page.getByRole('button', { name: 'Return to your game' })
+  await page.getByRole('button', { name: 'Create a lobby' }).click()
+  await page.evaluate(() => { window.server.current = true })
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(back).toBeVisible()
+
+  await page.getByRole('button', { name: 'Create a lobby' }).click()
+  await page.getByLabel('Your name').fill('Aster')
+  await page.getByLabel('Centre latitude').fill('0')
+  await page.getByLabel('Centre longitude').fill('0')
+  await page.getByRole('button', { name: 'Preview schedule and zones' }).click()
+  await page.evaluate(() => window.server.fail('create_lobby_v1', 'FORBIDDEN'))
+  await page.getByRole('button', { name: 'Create lobby' }).click()
+  await back.click()
+  await expect(page).toHaveURL(new RegExp(lobbyPath + '$'))
+})
+
 for (const [how, query] of [['Stop sharing', ''], ['leave', ''], ['cancel', '?as=leader'], ['unmount', '']] as const) {
   test(`the GPS watch really stops on ${how}`, async ({ page }) => {
     await manualGps(page)
