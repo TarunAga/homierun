@@ -10,12 +10,22 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(backend) || !env.VITE_SUP
   throw new Error('Set a local VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local. Hosted targets are refused.')
 }
 
+// Workers read the same settings.
+process.env.VITE_SUPABASE_URL = backend.replace(/\/$/, '')
+process.env.VITE_SUPABASE_PUBLISHABLE_KEY = env.VITE_SUPABASE_PUBLISHABLE_KEY
+
 const baseURL = 'http://127.0.0.1:4233'
 const outDir = 'node_modules/.homierun/live'
 export default defineConfig({
   testDir: '.',
   outputDir: '../../../test-results/live',
   globalSetup: './setup.ts',
+  reporter: [['list'], ['./reporter.ts']],
+  projects: [
+    { name: 'games', testIgnore: 'limit.spec.ts' },
+    // Counts every running match on the server, so it goes last and alone.
+    { name: 'limit', testMatch: 'limit.spec.ts', dependencies: ['games'] },
+  ],
   // Real rounds last at least 30 seconds, so run the independent games side by side.
   fullyParallel: true,
   workers: 4,

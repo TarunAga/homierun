@@ -105,3 +105,9 @@ export async function hold(lobbyId: string) {
     },
   }
 }
+
+/** Matches that count against the admission limit right now. */
+export const liveMatches = () => Number(query('select game.live_matches()')[0]![0])
+
+/** Ends a match on the clock, even if nobody has noticed. It then stops counting against the limit. */
+export const outlive = (lobbyId: string) => { moveDeadline(lobbyId, -7200) }
