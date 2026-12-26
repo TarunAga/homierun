@@ -66,6 +66,7 @@ test('the real limit of one match holds a second game back, and lets it start on
     await expect(ash.page.getByText('✓ Ready')).toHaveCount(3)
 
     outlive(first)
+    first = ''
     await expect(ash.button('Start game')).toBeEnabled({ timeout: 20_000 })
     await start(ash, players)
     const starts = ash.replies('start_match_v1')

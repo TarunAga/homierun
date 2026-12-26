@@ -31,7 +31,7 @@ test('two tabs of one phone share a seat and a stop, and the same phones play ag
       await beech.expectGps(1)
       // The other tab waits for its own tap.
       expect(await watches()).toBe(0)
-      await tab.getByRole('button', { name: 'Share location again' }).click()
+      await tab.getByRole('button', { name: 'Enable location' }).click({ timeout: 10_000 })
       await expect.poll(watches).toBe(1)
 
       await expect(beech.heading('Round 1 of 1')).toBeVisible({ timeout: 20_000 })
