@@ -324,7 +324,7 @@ end $$;
 create procedure game.each_lobby(p_step text, p_started timestamptz, inout p_done integer, inout p_failed integer)
 language plpgsql as $$
 declare
-  visited uuid[] := '{}';
+  visited uuid[] := array[]::uuid[];
   step record;
 begin
   while cardinality(visited) < 500 and clock_timestamp() < p_started + interval '40 seconds' loop

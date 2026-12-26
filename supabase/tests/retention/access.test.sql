@@ -99,11 +99,11 @@ select is(pg_temp.probe(change), alerts, change) from (values
 ) v(change, alerts);
 
 -- Aggregates only, with players, positions and roles in the tables.
-select ok(h::text !~ '[0-9a-f]{8}-[0-9a-f]{4}|Player|tagger|hider|caught|"lat"|coordinates', 'No name, ID, role or place in the report'),
-  is(h -> 'admission', '{"open":true,"maxLive":100,"live":1}', 'It shows admission'),
-  is((h -> 'requestKeysLastHour')::integer, 10000, 'It counts new retry receipts'),
-  ok(h -> 'tables' ?& array['request_keys', 'seen_fixes', 'rate_buckets', 'revoked_invites', 'guest_activity', 'latest_fixes'], 'It sizes every table')
-  from game.health() h;
+create temporary table report on commit drop as select game.health() as h;
+select ok(h::text !~ '[0-9a-f]{8}-[0-9a-f]{4}|Player|tagger|hider|caught|"lat"|coordinates', 'No name, ID, role or place in the report') from report;
+select is(h -> 'admission', '{"open":true,"maxLive":100,"live":1}', 'It shows admission') from report;
+select is((h -> 'requestKeysLastHour')::integer, 10000, 'It counts new retry receipts') from report;
+select ok(h -> 'tables' ?& array['request_keys', 'seen_fixes', 'rate_buckets', 'revoked_invites', 'guest_activity', 'latest_fixes'], 'It sizes every table') from report;
 select is(game.health() -> 'alerts', (select x -> 'alerts' from (select game.health() as x) y), 'Reading it changes nothing');
 select lives_ok($$ select retention_test.as_jobs('select game.report_health()') $$, 'The alert job runs under its own role');
 select * from finish();
