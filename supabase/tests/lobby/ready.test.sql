@@ -63,6 +63,17 @@ select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'OK', 'Ready again w
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, null)), 'OK', 'Not ready again');
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, fix)), 'NOT_READY', 'Refuse a used reading stamped slightly ahead') from ahead;
 select is((pg_temp.member(2)).ready_version, null, 'Still not ready');
+-- After a settings change a known reading may be sent again, but it keeps its
+-- age even under another ID.
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 1, fix)), 'OK', 'First receipt') from first;
+create function pg_temp.clear() returns void language sql as
+  $$ update game.members set ready_version = null, ready_fix_at = null where guest_id = pg_temp.guest(1) $$;
+select pg_temp.clear();
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 1, fix)), 'OK', 'Send the known reading again') from first;
+select is((m).ready_fix_at, (fix ->> 'capturedAt')::timestamptz, 'Age it from its capture') from first, pg_temp.member(1) m;
+select pg_temp.clear();
+select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 1, fix || jsonb_build_object('fixId', gen_random_uuid()))), 'OK', 'Send it with a new ID') from first;
+select is((m).ready_fix_at, (fix ->> 'capturedAt')::timestamptz, 'A new ID does not make it fresh') from first, pg_temp.member(1) m;
 update game.members set withdrawn_at = clock_timestamp(), ready_version = null, ready_fix_at = null where guest_id = pg_temp.guest(2);
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix())), 'NOT_READY', 'Refuse a reading from before a withdrawal');
 select is(pg_temp.code(pg_temp.ready(pg_temp.a(), 2, pg_temp.fix('{}', '-1 second'))), 'OK', 'Return with a later reading');

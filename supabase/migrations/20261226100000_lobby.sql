@@ -641,10 +641,11 @@ begin
       or captured <= player.withdrawn_at then perform game.reject('NOT_READY'); end if;
     insert into game.seen_fixes(lobby_id, seat_id, fix_id, expires_at)
       values (lobby.id, p_seat_id, (fix ->> 'fixId')::uuid, p_now + interval '1 minute') on conflict do nothing;
-    -- The first receipt counts from now. Sending a known reading again, for
+    -- The first receipt counts from now. Capture times must increase, so an
+    -- equal one is a known reading whatever its ID. Sending it again, for
     -- example after a settings change, cannot outlive its own capture.
     update game.members set ready_version = lobby.settings_version,
-      ready_fix_at = case when found then p_now
+      ready_fix_at = case when found and captured is distinct from player.capture_watermark then p_now
         else greatest(player.ready_fix_at, least(p_now, captured)) end,
       capture_watermark = captured, withdrawn_at = null
       where lobby_id = lobby.id and seat_id = p_seat_id;
