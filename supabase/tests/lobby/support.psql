@@ -1,0 +1,128 @@
+-- Shared by the lobby suites inside their rolled-back transactions. Stand in
+-- for W06's functions only while they are missing. After W06 lands the same
+-- assertions run against the real ones.
+do $support$
+begin
+  if to_regprocedure('game.wire_time(timestamptz)') is null then execute $stub$
+    create function game.wire_time(p_at timestamptz) returns text language sql stable
+    return to_char(p_at at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') $stub$;
+  end if;
+  if to_regprocedure('game.reply(uuid,uuid,timestamptz,text,bigint)') is null then execute $stub$
+    create function game.reply(p_lobby_id uuid, p_seat_id uuid, p_now timestamptz,
+      p_tracking text default null, p_known_revision bigint default null) returns jsonb language sql
+    return (select jsonb_build_object('ok', true, 'serverNow', game.wire_time(p_now), 'deadline', null,
+      'revision', revision, 'tracking', p_tracking, 'snapshot', jsonb_build_object(
+        'lobbyId', id, 'selfSeatId', p_seat_id, 'leaderSeatId', leader_seat_id, 'revision', revision,
+        'phase', status, 'deadline', null) || case when status = 'waiting' then jsonb_build_object(
+        'settingsVersion', settings_version, 'settings', settings) else '{}' end || jsonb_build_object('roster',
+          (select jsonb_agg(jsonb_build_object('seatId', seat_id, 'name', nickname, 'ready',
+            ready_version is not distinct from settings_version) order by seat_id)
+          from game.members where lobby_id = id))) from game.lobbies where id = p_lobby_id) $stub$;
+  end if;
+  if to_regprocedure('game.advance(uuid,timestamptz)') is null then execute $stub$
+    create function game.advance(p_lobby_id uuid, p_now timestamptz) returns boolean language sql
+    begin atomic -- Only the first boundary
+      update game.lobbies l set revision = revision + 1 from game.matches m
+        where l.id = p_lobby_id and m.lobby_id = l.id and m.deadline <= p_now;
+      with due as (update game.matches m set phase = 'active', round_index = 1, deadline = r.ends_at from game.rounds r
+        where m.lobby_id = p_lobby_id and m.deadline <= p_now and r.match_id = m.id and r.round_index = 1 returning 1)
+      select exists (select from due);
+    end $stub$;
+  end if;
+  if to_regprocedure('game.cancel(uuid,timestamptz,text)') is null then execute $stub$
+    create function game.cancel(p_lobby_id uuid, p_now timestamptz, p_reason text) returns void language sql
+    begin atomic
+      update game.lobbies set status = 'cancelled', settings = null, invite_digest = null, code_digest = null,
+        revision = revision + 1, expires_at = p_now + interval '1 hour' where id = p_lobby_id;
+      update game.members set participating = false, ready_version = null, ready_fix_at = null
+        where lobby_id = p_lobby_id;
+    end $stub$;
+  end if;
+end $support$;
+
+create function pg_temp.guest(p_number integer) returns uuid language sql immutable as
+  $$ select ('00000000-0000-4000-8000-' || lpad(p_number::text, 12, '0'))::uuid $$;
+insert into auth.users(id, is_anonymous) select pg_temp.guest(i), true from generate_series(1, 40) i;
+
+-- Call the public wrapper with the database role and claims a guest has.
+create function pg_temp.rpc(p_guest integer, p_name text, p_input jsonb, p_limited boolean default false)
+returns jsonb language plpgsql as $$
+declare
+  caller constant text := current_user;
+  reply jsonb;
+begin
+  if not p_limited then delete from game.rate_buckets; end if;
+  perform set_config('request.jwt.claims', jsonb_build_object(
+    'sub', pg_temp.guest(p_guest), 'is_anonymous', true)::text, true);
+  perform set_config('role', 'authenticated', true);
+  execute format('select api.%I($1)', p_name) into reply using p_input;
+  perform set_config('role', caller, true);
+  return reply;
+end $$;
+create function pg_temp.settings(p_patch jsonb default '{}') returns jsonb language sql as $$
+  select '{"center":{"lat":0,"lng":0},"startRadiusM":200,"shrinkPct":15,"catchM":25,"taggerCount":1,
+    "roundSeconds":[300,240,180,120,60]}'::jsonb || p_patch $$;
+
+-- Synthetic invite material. Join codes avoid the ambiguous characters.
+create function pg_temp.invite(p_number integer) returns jsonb language sql as $$
+  select jsonb_build_object('inviteToken', md5('synthetic ' || p_number),
+    'joinCode', 'TEST' || translate(lpad(p_number::text, 4, '0'), '0123456789', 'ABCDEFGHJK')) $$;
+create function pg_temp.create_input(p_name text, p_invite integer, p_patch jsonb default '{}')
+returns jsonb language sql as $$
+  select jsonb_build_object('requestId', gen_random_uuid(), 'name', p_name, 'settings', pg_temp.settings())
+    || pg_temp.invite(p_invite) || p_patch $$;
+create function pg_temp.join_input(p_name text, p_invite integer) returns jsonb language sql as $$
+  select jsonb_build_object('requestId', gen_random_uuid(), 'name', p_name) || pg_temp.invite(p_invite) - 'joinCode' $$;
+create function pg_temp.join_by_code(p_name text, p_invite integer) returns jsonb language sql as $$
+  select jsonb_build_object('requestId', gen_random_uuid(), 'name', p_name) || pg_temp.invite(p_invite) - 'inviteToken' $$;
+
+-- Every table a lobby command may change, except activity and throttling.
+create function pg_temp.lobby_state() returns text language sql as $$
+  select md5(concat((select jsonb_agg(l order by l.id) from game.lobbies l),
+    (select jsonb_agg(m order by m.seat_id) from game.members m),
+    (select jsonb_agg(k order by k.request_id) from game.request_keys k),
+    (select jsonb_agg(f order by f.fix_id) from game.seen_fixes f))) $$;
+
+-- A lobby led by the first guest, with the others joined in order.
+create function pg_temp.lobby(p_invite integer, variadic p_guests integer[]) returns uuid language plpgsql as $$
+declare
+  reply jsonb := pg_temp.rpc(p_guests[1], 'create_lobby_v1', pg_temp.create_input('Guest ' || p_guests[1], p_invite));
+begin
+  for i in 2..array_length(p_guests, 1) loop
+    perform pg_temp.rpc(p_guests[i], 'join_lobby_v1', pg_temp.join_input('Guest ' || p_guests[i], p_invite));
+  end loop;
+  return (reply #>> '{snapshot,lobbyId}')::uuid;
+end $$;
+create function pg_temp.seat(p_lobby uuid, p_guest integer) returns uuid language sql as
+  $$ select seat_id from game.members where lobby_id = p_lobby and guest_id = pg_temp.guest(p_guest) $$;
+create function pg_temp.manage(p_lobby uuid, p_guest integer, p_action text, p_patch jsonb default '{}')
+returns jsonb language sql as $$
+  select pg_temp.rpc(p_guest, 'manage_lobby_v1', jsonb_build_object('requestId', gen_random_uuid(), 'lobbyId', p_lobby,
+    'settingsVersion', coalesce((select settings_version from game.lobbies where id = p_lobby), 1), 'action', p_action) || p_patch) $$;
+
+-- Move a lobby into play with a schedule that starts now, or p_age ago.
+create function pg_temp.start(p_lobby uuid, p_age interval default '0 seconds') returns void language plpgsql as $$
+declare
+  match_id constant uuid := gen_random_uuid();
+  ts constant timestamptz := clock_timestamp() - p_age;
+begin
+  update game.lobbies set status = 'playing', invite_digest = null, code_digest = null where id = p_lobby;
+  insert into game.matches(id, lobby_id, ruleset_version, center, anchor_at, phase, deadline)
+    values (match_id, p_lobby, 'v1', gis.st_point(0, 0, 4326)::gis.geography, ts, 'dispersal', ts + interval '30 seconds');
+  insert into game.rounds select match_id, round_index, ts + make_interval(secs => starts_offset_s),
+    ts + make_interval(secs => ends_offset_s), radius_m, clipped_zone, break_seconds
+    from game.lobbies l, game.zone_schedule(l.settings) where l.id = p_lobby;
+  insert into game.assignments select match_id, p_lobby, seat_id,
+    case when seat_id = leader_seat_id then 'tagger' else 'hider' end
+    from game.members join game.lobbies l on l.id = lobby_id where lobby_id = p_lobby;
+end $$;
+
+-- A preflight reading, by default one second old at the centre.
+create function pg_temp.fix(p_patch jsonb default '{}', p_age interval default '1 second') returns jsonb language sql as $$
+  select jsonb_build_object('fixId', gen_random_uuid(), 'lat', 0, 'lng', 0, 'accuracyM', 6, 'capturedAt',
+    to_char((clock_timestamp() - p_age) at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) || p_patch $$;
+create function pg_temp.ready(p_lobby uuid, p_guest integer, p_fix jsonb, p_patch jsonb default '{}')
+returns jsonb language sql as $$
+  select pg_temp.rpc(p_guest, 'set_ready_v1', jsonb_build_object('requestId', gen_random_uuid(), 'lobbyId', p_lobby,
+    'settingsVersion', coalesce((select settings_version from game.lobbies where id = p_lobby), 1), 'ready', p_fix is not null)
+    || case when p_fix is null then '{}' else jsonb_build_object('fix', p_fix) end || p_patch) $$;

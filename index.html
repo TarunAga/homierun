@@ -4,10 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#102922" />
-    <title>HomieRun · Round preview</title>
+    <script src="/start.js"></script>
+    <title>HomieRun</title>
+    <meta name="description" content="Outdoor tag for 3 to 20 friends, played on your phones." />
   </head>
   <body style="margin:0">
-    <div id="root"></div>
+    <!-- React replaces this text. It is all a visitor sees when the app cannot load or run. -->
+    <div id="root">
+      <main class="message">
+        <p>Loading HomieRun…</p>
+        <noscript><p>HomieRun needs JavaScript. Turn it on for this site, then reload.</p></noscript>
+        <p class="startup-help">Still waiting? Update your browser if it is an old one, then check your connection and
+          reload. If you came from an invite, open it again.</p>
+      </main>
+    </div>
     <script type="module" src="/src/app/main.tsx"></script>
   </body>
 </html>

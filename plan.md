@@ -85,6 +85,37 @@ Use UTC timestamps and half-open intervals `[start, end)`. At a deadline the nex
 4. A dropped connection never pauses the match. Before start the leader can remove a member and invalidate the old invite, hand leadership to another member or cancel. An absent leader may rejoin with the same guest session. An abandoned waiting lobby expires after 30 minutes without a member heartbeat, with a two-hour absolute lifetime. During play the server clock runs independently of the leader.
 5. Offer **Stop sharing** to every player at all times. Stop local watches immediately. Before start this clears readiness. During play remove that player's latest fix and evidence when the request reaches the server. Apply normal gap rules, allow a fresh consent and fix on return, and keep withdrawal private during round one. Loss of the guest session prevents reclaiming that seat by nickname or QR alone.
 
+### Mystery boxes
+
+**Proposed, off by default.** The leader may place 1–10 boxes on the map. They give players a goal in round one without giving a role away. A game without boxes behaves and replies exactly as before.
+
+| Topic | Rule |
+| --- | --- |
+| Placing | The leader picks every spot, so that none lies in a road, in water or on private ground. The whole 20 m circle around a box must lie inside the first zone. A game with boxes needs at least two rounds. |
+| Collecting | Only in round one. One usable reading within 20 m of a box collects it. Every player may collect one box in total, and a box never runs out, so nobody can tell from it who has been there. |
+| Round one | A player sees only “no box” or “box held” on their own phone. Collecting depends on their own position alone, so a player who was eliminated in secret collects like everyone else. |
+| Opening | Boxes open at the reveal. A tagger gets **Sonar**. A hider gets **Shield** or **Danger sense** with equal chance. The phone tells its owner only. An eliminated player gets nothing. |
+| Shield | Blocks the first catch after the reveal by itself. The hider then cannot be caught for 30 seconds. Both phones are told. It does not help outside the zone. |
+| Danger sense | Warns while a tagger is within the catch distance plus 50 m. |
+| Sonar | 30 seconds into every round, and every 60 seconds after that, gives the distance to the nearest hider still in play as within 50, 100 or 200 m, or says that none is within 200 m. A round of 30 seconds is too short for it. |
+
+Every power works without a tap, because phones are in pockets. Powers use readings that are at most 10 seconds old and accurate enough to score. The numbers are starting values for the [field protocol](#field-protocol).
+
+### Snitching and taunts
+
+**Proposed, both off by default.** Two separate settings for games of at least two rounds. Nothing about them exists before the reveal, because a button or a clue would give a role away. A game without them behaves and replies exactly as before.
+
+| Topic | Rule |
+| --- | --- |
+| Snitch offer | After the reveal a hider who is caught gets one chance per game to snitch instead of being out, if at least two other hiders are still in play and not deciding themselves. Their phone shows the choice for about 10 seconds. The server waits 13 seconds, since a phone may hear of it up to 3 seconds late, and never past the end of the round. No answer, or **Accept the catch**, means caught. Leaving the zone meanwhile still counts. |
+| Snitching | The server picks one of the other hiders at random and prefers one with a usable reading. Only the tagger who made the catch learns that hider's name, the compass direction in eight steps and the distance to the nearest 20 m, all as of that moment. The clue stays for 30 seconds. |
+| Head start | The snitch cannot be caught for 20 seconds. The tagger's phone counts down with them. |
+| Being snitched on | That hider's phone warns “Someone snitched on you” for 30 seconds. It never says who. Nobody else hears of any of it. |
+| Taunt | Once per round after the reveal, a hider with a usable reading may taunt with one of three sounds, until 10 seconds before the round ends. Every tagger still in play sees who it is, the direction and the rough distance for 5 to 8 seconds. The sound plays on phones that have sound on. |
+| Reward | A taunter who is still in after 60 more seconds of play has a **Shield**. Breaks do not count. It works like the one from a [mystery box](#mystery-boxes), which goes first. Shields from taunts do not add up. |
+
+A shield goes before a snitch offer. Coordinates never leave the server. A clue is stored as a direction and a rounded distance, and only until the round ends. The lobby tells everybody before they get ready that these settings show a rough position to taggers.
+
 ## Location and fairness
 
 ### Browser behavior

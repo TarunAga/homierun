@@ -26,6 +26,7 @@ const requests = {
   start_match_v1: { input: { ...versioned, expectedRevision: snapshots.waiting.revision } },
   sync_v1: { input: { ...member, knownRevision: 12, roundIndex: 1, fix } },
   stop_tracking_v1: { input: member },
+  play_move_v1: { input: { ...member, move: 'taunt', sound: 'laugh' } },
 } satisfies { [K in RpcName]: RpcRequest<K> }
 
 it('keeps both documented wire examples in sync with executable fixtures', () => {

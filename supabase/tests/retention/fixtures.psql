@@ -1,0 +1,71 @@
+-- Include inside a test transaction with \ir. Builds on the clock fixtures,
+-- with matches moved to the real clock. Job steps run as homierun_jobs, the
+-- role pg_cron signs in with. The procedures commit, so local.py runs those.
+\ir ../clock/fixtures.psql
+create schema retention_test;
+
+-- Pretend a match started this many seconds ago.
+create function retention_test.started(k integer, p_seconds numeric, p_at timestamptz default clock_timestamp())
+returns void language plpgsql as $$
+declare shift interval;
+begin
+  select p_at - p_seconds * interval '1 second' - anchor_at into shift
+    from game.matches where lobby_id = clock_test.lobby(k);
+  update game.rounds set starts_at = starts_at + shift, ends_at = ends_at + shift
+    where match_id = (select id from game.matches where lobby_id = clock_test.lobby(k));
+  update game.matches set anchor_at = anchor_at + shift, deadline = deadline + shift
+    where lobby_id = clock_test.lobby(k);
+end $$;
+
+-- One whole pass of a step, leaving some lobbies alone. Lists the lobbies
+-- visited, failures marked with !.
+create function retention_test.pass(p_step text, p_skip integer[] default '{}') returns text language plpgsql as $$
+declare
+  previous text := current_setting('role');
+  visited uuid[] := array(select clock_test.lobby(k) from unnest(p_skip) k);
+  log text[] := '{}';
+  step record;
+begin
+  perform set_config('role', 'homierun_jobs', true);
+  loop
+    select * into step from game.job_step(p_step, visited);
+    exit when not found;
+    visited := visited || step.lobby_id;
+    log := log || (right(step.lobby_id::text, 6)::integer::text || case when step.failed then '!' else '' end);
+  end loop;
+  perform set_config('role', previous, true);
+  return array_to_string(log, ' ');
+end $$;
+
+create function retention_test.as_jobs(p_sql text) returns text language plpgsql as $$
+declare
+  previous text := current_setting('role');
+  answer text;
+begin
+  perform set_config('role', 'homierun_jobs', true);
+  execute p_sql into answer;
+  perform set_config('role', previous, true);
+  return answer;
+end $$;
+
+create function retention_test.status(k integer) returns text language sql volatile
+  return (select concat_ws(' ', l.status, l.revision, m.phase, m.round_index, m.winner, m.terminal_reason)
+    from game.lobbies l left join game.matches m on m.lobby_id = l.id where l.id = clock_test.lobby(k));
+
+-- Everything the players of a match can fetch, without its own IDs and times.
+create function retention_test.views(k integer) returns text language sql volatile return (
+  select string_agg(replace(replace(replace(replace((game.reply(m.lobby_id, m.seat_id, '2026-01-01Z', 'good')
+      #- '{snapshot,matchId}')::text, clock_test.lobby(k)::text, 'lobby'),
+      clock_test.seat(k, 1)::text, 'one'), clock_test.seat(k, 2)::text, 'two'), clock_test.seat(k, 3)::text, 'three'),
+    E'\n' order by m.seat_id) from game.members m where m.lobby_id = clock_test.lobby(k));
+
+-- Every stored row, to look for leftovers.
+create function retention_test.dump() returns text language plpgsql as $$
+declare t text; part text; total text := '';
+begin
+  for t in select tablename from pg_tables where schemaname = 'game' loop
+    execute format('select string_agg(x::text, E''\n'') from game.%I x', t) into part;
+    total := total || coalesce(part, '');
+  end loop;
+  return total;
+end $$;
