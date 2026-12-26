@@ -124,6 +124,3 @@ export function verdict(checks: readonly Check[]): Verdict {
   if (!checks.length || checks.some(({ status }) => status === 'missed')) return 'missed'
   return checks.every(({ status }) => status === 'met') ? 'met' : 'incomplete'
 }
-
-/** Anything other than every budget met ends with a failure, so that automation cannot read it as a pass. */
-export const exitCode = (outcome: Verdict) => ({ met: 0, missed: 1, incomplete: 3 })[outcome]

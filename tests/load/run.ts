@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { parseEnv } from 'node:util'
-import { exitCode, judge, predictRefusals, verdict, type Check, type StageFacts } from './budget'
+import { judge, predictRefusals, type Check, type StageFacts } from './budget'
+import { conclude, configDiffers, provisionalReasons, unmeasured } from './conclusion'
 import { Database, lockSampleMs } from './database'
 import { applyPressure, playGame, settings, type GameResult, type GameSettings } from './game'
 import { refresh, signUp, type Guest } from './guests'
@@ -112,20 +113,29 @@ export async function main(args: readonly string[]): Promise<number> {
   await pause(5000)
   const busyBefore = meter()
 
+  const changes = git('status', '--porcelain')
+  const marked = git('ls-files', '-v').split('\n').filter(line => /^[Sa-z] /.test(line)).map(line => line.slice(2))
+  const hidden = marked.filter(file => file === 'supabase/config.toml'
+    ? configDiffers(git('show', `HEAD:${file}`), read(file)) : git('show', `HEAD:${file}`) !== read(file).trim())
+  const reasons = provisionalReasons({ mode: options.mode, busyPercent: busyBefore, changes, hidden })
+
   const report = {
-    kind: 'homierun-load', version: 1,
-    evidence: options.mode === 'full'
-      ? 'Full T12 run. It counts as evidence only if the verdict is "met", the machine was quiet and the tree was clean.'
-      : 'PROVISIONAL. A short run that proves the runner. This is not a T12 result.',
-    provisional: options.mode !== 'full' || busyBefore > 25 || git('status', '--porcelain') !== '',
-    verdict: 'missed' as string,
+    kind: 'homierun-load', version: 2,
+    /** A provisional run is never evidence. */
+    provisional: reasons.length > 0,
+    reasons,
+    outcome: 'missed' as string,
+    /** Parts of T12 that this run cannot show, whatever the outcome. */
+    unmeasured,
     complete: false,
     startedAt: new Date().toISOString(),
     endedAt: '',
     command: `npm run test:load -- ${args.join(' ')}`,
     seed: options.seed,
     commit: git('rev-parse', 'HEAD'),
-    cleanTree: git('status', '--porcelain') === '',
+    cleanTree: changes === '',
+    /** Files whose local changes git status hides. */
+    skipWorktree: marked,
     environment: {
       target: target.kind, node: process.version, platform: `${process.platform} ${process.arch}`,
       processor: cpus()[0]?.model.trim(), processors: cpus().length,
@@ -254,12 +264,14 @@ export async function main(args: readonly string[]): Promise<number> {
     process.off('SIGINT', interrupt).off('SIGTERM', interrupt)
   }
 
-  const outcome = report.complete && !problems.size ? verdict(report.checks) : 'missed'
-  report.verdict = outcome
+  const { outcome, code } = conclude({
+    mode: options.mode, checks: report.checks, complete: report.complete, problems: problems.size, reasons,
+  })
+  report.outcome = outcome
   report.endedAt = new Date().toISOString()
   save()
   console.log(`\n${describe(report)}\nResults: test-results/load/${stamp}-${options.mode}.json`)
-  return exitCode(outcome)
+  return code
 
   async function tidy(db: Database) {
     try {
@@ -467,8 +479,9 @@ export async function main(args: readonly string[]): Promise<number> {
 const round = (value: number) => Math.round(value * 100) / 100
 
 interface Described {
-  evidence: string; provisional: boolean; verdict: string; startedAt: string; endedAt: string; command: string
-  seed: number; commit: string; cleanTree: boolean; checks: Check[]; problems: string[]; cleanup: string
+  provisional: boolean; reasons: readonly string[]; outcome: string; unmeasured: readonly string[]
+  startedAt: string; endedAt: string; command: string; seed: number; commit: string; cleanTree: boolean; skipWorktree: string[]
+  checks: Check[]; problems: string[]; cleanup: string
   environment: { target: string; node: string; platform: string; processors: number; busyBeforePercent: number }
 }
 
@@ -476,16 +489,19 @@ interface Described {
 export function describe(report: Described) {
   const { environment: env } = report
   return [
-    `# Load run · ${report.provisional ? 'PROVISIONAL' : 'full'} · ${report.endedAt ? report.verdict : 'still running'}`, '',
-    report.evidence, '',
+    `# Load run · ${report.provisional ? 'PROVISIONAL, not a T12 result' : 'full'} · ${report.endedAt ? report.outcome : 'still running'}`, '',
+    ...report.reasons.map(text => `- Provisional — ${text}`),
     `- Command — \`${report.command}\``,
     `- Time — ${report.startedAt} to ${report.endedAt || 'now'}`,
     `- Seed ${report.seed}, commit ${report.commit}${report.cleanTree ? '' : ' with local changes'}`,
+    ...report.skipWorktree.map(file => `- Local version of ${file}, which git status hides`),
     `- Target ${env.target}, Node ${env.node}, ${env.platform}, ${env.processors} processors, ${env.busyBeforePercent}% busy before the run`,
     `- Cleanup — ${report.cleanup}`,
     ...report.problems.map(text => `- Problem — ${text}`), '',
-    '| Stage | Measure | Target | Observed | Result |', '| --- | --- | --- | --- | --- |',
-    ...report.checks.map(({ stage, measure, target, observed, status }) =>
-      `| ${stage} | ${measure} | ${target} | ${observed} | ${status} |`), '',
+    'Not measured here, though T12 asks for it:', '',
+    ...report.unmeasured.map(text => `- ${text}`), '',
+    '| Stage | Measure | Limit | From | Observed | Result |', '| --- | --- | --- | --- | --- | --- |',
+    ...report.checks.map(({ stage, measure, target, source, observed, status }) =>
+      `| ${stage} | ${measure} | ${target} | ${source} | ${observed} | ${status} |`), '',
   ].join('\n')
 }

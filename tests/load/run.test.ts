@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { snapshots } from '../fixtures/snapshots'
+import type { Check } from './budget'
+import { conclude, configDiffers, provisionalReasons, unmeasured, type Finish } from './conclusion'
 import type { Guest } from './guests'
 import { quietMoment } from './game'
 import { GameLedger } from './ledger'
@@ -156,11 +158,45 @@ describe('the session of a simulated phone', () => {
   })
 })
 
-it('labels a short run as provisional', () => {
-  const text = summary({
-    evidence: 'PROVISIONAL.', provisional: true, verdict: 'met', startedAt: 'a', endedAt: 'b', command: 'c', seed: 1, commit: 'd',
-    cleanTree: true, checks: [], problems: [], cleanup: 'e',
-    environment: { target: 'local', node: 'v24', platform: 'p', processors: 1, busyBeforePercent: 1 },
+describe('what a run may claim', () => {
+  const check = (status: Check['status']): Check =>
+    ({ stage: 's', measure: 'm', target: 't', observed: 'o', source: 'plan.md', status })
+  const finish = (change: Partial<Finish>) =>
+    conclude({ mode: 'full', checks: [check('met')], complete: true, problems: 0, reasons: [], ...change })
+
+  it.each<[string, Partial<Finish>, string, number]>([
+    ['a clean full run', {}, 'load part of T12 met', 0],
+    ['a provisional full run', { reasons: ['busy'] }, 'provisional', 3],
+    ['a short run', { mode: 'trial', reasons: ['short'] }, 'provisional', 0],
+    ['a missed budget', { checks: [check('met'), check('missed')] }, 'missed', 1],
+    ['a missed budget in a provisional run', { checks: [check('missed')], reasons: ['busy'] }, 'missed', 1],
+    ['a missing measurement', { checks: [check('not measured')] }, 'incomplete', 3],
+    ['an interrupted run', { complete: false }, 'missed', 1],
+    ['a problem along the way', { problems: 1 }, 'missed', 1],
+  ])('judges %s', (_, change, outcome, code) => {
+    expect(finish(change)).toEqual({ outcome, code })
+    expect(finish(change).outcome).not.toBe('met')
   })
-  expect(text.split('\n')[0]).toContain('PROVISIONAL')
+
+  it('names every reason why a run is no evidence', () => {
+    const quiet = { mode: 'full', busyPercent: 25, changes: '', hidden: [] }
+    expect(provisionalReasons(quiet)).toEqual([])
+    expect(provisionalReasons({ mode: 'smoke', busyPercent: 26, changes: ' M a', hidden: ['supabase/config.toml'] })).toHaveLength(4)
+  })
+
+  it('allows only another project ID and ports in the hidden configuration', () => {
+    const config = 'project_id = "a"\n[api]\nport = 1\n[auth]\nenable_anonymous_sign_ins = true\n'
+    expect(configDiffers(config, config.replace('"a"', '"b"').replace('port = 1', 'port = 2'))).toBe(false)
+    expect(configDiffers(config, config + '[auth.rate_limit]\nanonymous_users = 1000\n')).toBe(true)
+  })
+
+  it('says in the summary what stays unmeasured', () => {
+    const text = summary({
+      provisional: true, reasons: ['The computer was busy.'], outcome: 'provisional', unmeasured, startedAt: 'a', endedAt: 'b',
+      command: 'c', seed: 1, commit: 'd', cleanTree: true, skipWorktree: ['supabase/config.toml'], checks: [check('met')], problems: [],
+      cleanup: 'e', environment: { target: 'local', node: 'v24', platform: 'p', processors: 1, busyBeforePercent: 1 },
+    })
+    expect(text.split('\n')[0]).toBe('# Load run · PROVISIONAL, not a T12 result · provisional')
+    for (const part of [...unmeasured, 'supabase/config.toml']) expect(text).toContain(part)
+  })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Sampling } from './database'
-import { exitCode, judge, predictRefusals, verdict, type StageFacts } from './budget'
+import { judge, predictRefusals, verdict, type StageFacts } from './budget'
 import type { Propagation } from './ledger'
 import { heartbeatOverlap, lockWaitBound, percentiles, summarize, worstWindows, type RequestRecord } from './metrics'
 
@@ -84,7 +84,7 @@ describe('budget', () => {
   it('is met by a healthy stage', () => {
     const checks = judge(facts(healthy()))
     expect(checks.filter(({ status }) => status !== 'met')).toEqual([])
-    expect(exitCode(verdict(checks))).toBe(0)
+    expect(verdict(checks)).toBe('met')
   })
 
   it.each<[string, StageFacts]>([
@@ -105,7 +105,7 @@ describe('budget', () => {
     ['Long time between heartbeats, p95', facts(healthy().filter((_, i) => i % 7))],
   ])('misses on %s', (measure, input) => {
     expect(missed(input)).toContain(measure)
-    expect(exitCode(verdict(judge(input)))).toBe(1)
+    expect(verdict(judge(input))).toBe('missed')
   })
 
   it('is not carried by the many quick changes of the waiting room', () => {
@@ -124,7 +124,6 @@ describe('budget', () => {
   it('does not pass without a measurement or with too few samples', () => {
     const input = facts(healthy(), { alerts: null, clientDelayMs: null, jobs: null })
     expect(verdict(judge(input))).toBe('incomplete')
-    expect(exitCode('incomplete')).not.toBe(0)
     expect(verdict([])).toBe('missed')
     const thin = judge(facts([record()], {}, [{ kind: 'elimination', ms: 1 }, { kind: 'reveal', ms: 1 }]))
     expect(thin.filter(({ measure, source, status }) => source === 'plan.md' && /p9[59]/.test(measure) && status === 'met')).toEqual([])
