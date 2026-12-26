@@ -104,7 +104,8 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
   const cooling = now < state.cooldownUntil
   const blocked = state.busy !== null || cooling || offline
   const health = location.health(settings.catchM)
-  const hint = preflight(settings, location.fix, health)
+  const reused = location.fix !== null && Date.parse(location.fix.capturedAt) <= state.readyAfter
+  const hint = reused ? 'Waiting for a new location reading.' : preflight(settings, location.fix, health)
   const reasons = [
     ...startBlockers(snapshot),
     ...(offline ? ['Reconnect to the server first.'] : []),

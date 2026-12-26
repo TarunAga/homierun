@@ -26,6 +26,8 @@ export interface LobbyState {
   invite: Invite | null
   /** Sharing stopped on this phone but the server has not confirmed it. */
   stopUnsent: boolean
+  /** Readying again needs a reading captured after this time, because Not ready ends the use of earlier ones. */
+  readyAfter: number
 }
 
 interface Options {
@@ -54,7 +56,7 @@ export function createLobbyController({
   let stopping: AbortController | undefined
   let state: LobbyState = {
     snapshot: null, ended: null, connection: 'connecting', notice: '', news: '',
-    busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false,
+    busy: null, cooldownUntil: 0, invite: invites.load(lobbyId), stopUnsent: false, readyAfter: 0,
   }
 
   function set(change: Partial<LobbyState>) {
@@ -191,6 +193,7 @@ export function createLobbyController({
       }
     },
     ready: (fix: Fix) => command('ready', async () => {
+      if (Date.parse(fix.capturedAt) <= state.readyAfter) return false
       sharingAgain()
       // The transport restamps the fix on each call, so a retry is a new request with the newest fix.
       runner.forget('set_ready_v1')
@@ -203,8 +206,11 @@ export function createLobbyController({
     unready: () => command('unready', async () => {
       runner.forget('set_ready_v1')
       const input = base()
-      return settle(await runner.run('off:' + input.settingsVersion, 'set_ready_v1',
-        () => ({ ...input, ready: false as const })), 'ready')
+      const outcome = await runner.run('off:' + input.settingsVersion, 'set_ready_v1',
+        () => ({ ...input, ready: false as const }))
+      // Also after a lost reply: the server may have applied it.
+      set({ readyAfter: nowMs() })
+      return settle(outcome, 'ready')
     }),
     /** Never blocked by another command or a cooldown. */
     async stopSharing() {

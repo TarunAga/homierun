@@ -265,6 +265,23 @@ describe('stopping and readying again', () => {
     expect(third!.requestId).toBe(second!.requestId)
   })
 
+  it('needs a reading captured after Not ready before readying again', async () => {
+    const at = now()
+    const { server, controller, state } = await member()
+    const before = at()
+    await controller.ready(before)
+    server.fail('set_ready_v1', 'NETWORK')
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The server may have applied it even though the reply was lost.
+    await controller.unready()
+    expect(state().readyAfter).toBe(Date.now())
+    const sent = server.sent('set_ready_v1').length
+    expect(await controller.ready(before)).toBe(false)
+    expect(server.sent('set_ready_v1')).toHaveLength(sent)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await controller.ready(at())).toBe(true)
+  })
+
   it('always readies with the fix just offered, under a new requestId', async () => {
     const at = now()
     const { server, controller } = await member()
