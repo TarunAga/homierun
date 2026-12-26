@@ -6,7 +6,7 @@ import { createInviteStore } from './invite'
 import { SettingsEditor } from './SettingsEditor'
 import { defaultDraft } from './settingsDraft'
 import { useCentreRequest, useLocationSession } from './useLocationSession'
-import { Alert, Field, Screen } from './ui'
+import { Alert, Field, Screen, useMounted } from './ui'
 
 export interface HomeScreenProps {
   ports: GamePorts
@@ -48,6 +48,7 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
   const [problem, setProblem] = useState('')
   const [nameError, setNameError] = useState('')
   const [busy, setBusy] = useState(false)
+  const mounted = useMounted()
   const location = useLocationSession(ports.location)
   // One reading fills in the centre, then sharing stops.
   const centre = useCentreRequest(location, fix =>
@@ -60,6 +61,7 @@ function CreateLobby({ ports, navigate, onBack }: HomeScreenProps & { onBack: ()
     setBusy(true)
     setProblem('')
     const result = await createLobby(runner, invites, parsed.data, settings)
+    if (!mounted.current) return
     setBusy(false)
     if (result.ok) {
       location.stop()

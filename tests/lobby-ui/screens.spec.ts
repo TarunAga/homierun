@@ -316,6 +316,33 @@ test('a park outline is only ever shown as the server clips it', async ({ page }
   await expect(page.getByText('Current zone · 300 m radius with park boundary')).toBeVisible()
 })
 
+test('a late join or create reply does not pull the player back', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Join with a code' }).click()
+  await page.evaluate(() => { window.release = window.server.hold('join_lobby_v1') })
+  await page.getByLabel('Your name').fill('Birch')
+  await page.getByLabel('Join code').fill('ABCDEFGH')
+  await page.getByRole('button', { name: 'Join lobby' }).click()
+  await page.getByRole('button', { name: 'Back to home' }).click()
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await page.evaluate(() => window.release())
+  await page.waitForTimeout(300)
+  expect(new URL(page.url()).pathname).toBe('/')
+
+  await page.getByRole('button', { name: 'Create a lobby' }).click()
+  await page.getByLabel('Your name').fill('Aster')
+  await page.getByLabel('Centre latitude').fill('0')
+  await page.getByLabel('Centre longitude').fill('0')
+  await page.getByRole('button', { name: 'Preview schedule and zones' }).click()
+  await page.evaluate(() => { window.release = window.server.hold('create_lobby_v1') })
+  await page.getByRole('button', { name: 'Create lobby' }).click()
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Create a lobby' })).toBeVisible()
+  await page.evaluate(() => window.release())
+  await page.waitForTimeout(300)
+  expect(new URL(page.url()).pathname).toBe('/')
+})
+
 for (const [how, query] of [['Stop sharing', ''], ['leave', ''], ['cancel', '?as=leader'], ['unmount', '']] as const) {
   test(`the GPS watch really stops on ${how}`, async ({ page }) => {
     await manualGps(page)

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import './style.css'
 
 export function Screen({ title, children }: { title: string, children: ReactNode }) {
@@ -47,4 +47,14 @@ export function useNow(running: boolean) {
     return () => clearInterval(timer)
   }, [running])
   return now
+}
+
+/** False once the screen is gone, so a late reply cannot pull the player back. */
+export function useMounted() {
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  return mounted
 }

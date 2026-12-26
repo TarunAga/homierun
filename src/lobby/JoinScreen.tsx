@@ -4,7 +4,7 @@ import { createCommandRunner } from './commands'
 import { joinLobby, type Navigate } from './entry'
 import { captureInvite, codePattern, forgetInvite, normalizeCode, type LinkInvite } from './invite'
 import { inviteUnavailable } from './messages'
-import { Alert, Field, Screen } from './ui'
+import { Alert, Field, Screen, useMounted } from './ui'
 
 export interface JoinScreenProps {
   ports: GamePorts
@@ -19,6 +19,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
   const [problem, setProblem] = useState(link && 'invalid' in link ? inviteUnavailable : '')
   const [errors, setErrors] = useState<{ name?: string, code?: string }>({})
   const [busy, setBusy] = useState(false)
+  const mounted = useMounted()
   const token = link && 'token' in link ? link.token : null
 
   useEffect(() => {
@@ -51,10 +52,11 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
     setBusy(true)
     setProblem('')
     const result = await joinLobby(runner, parsed.data, token ? { inviteToken: token } : { joinCode })
+    if (!result.ok && !mounted.current) return
     setBusy(false)
     if (result.ok) {
       forgetInvite()
-      navigate('/lobby/' + result.lobbyId, { replace: true })
+      if (mounted.current) navigate('/lobby/' + result.lobbyId, { replace: true })
       return
     }
     if (result.code === 'INVITE_UNAVAILABLE' && token) {
