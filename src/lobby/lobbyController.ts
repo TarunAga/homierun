@@ -149,6 +149,14 @@ export function createLobbyController({
     if (state.stopUnsent) set({ stopUnsent: false })
   }
 
+  /** A removal or transfer revokes the invite, so a held rotation must not bring it back. */
+  function revoked(accepted: boolean) {
+    // Also after a lost reply: the server may have applied it.
+    runner.forget('manage_lobby_v1', 'rotate:')
+    if (accepted) dropInvite()
+    return accepted
+  }
+
   const base = () => ({ lobbyId, settingsVersion: state.snapshot!.settingsVersion })
 
   return {
@@ -224,15 +232,13 @@ export function createLobbyController({
       const input = base()
       const accepted = settle(await runner.run(`remove:${targetSeatId}:${input.settingsVersion}`, 'manage_lobby_v1',
         () => ({ ...input, action: 'remove_member' as const, targetSeatId })), 'lobby')
-      if (accepted) dropInvite()
-      return accepted
+      return revoked(accepted)
     }),
     transferLeader: (targetSeatId: string) => command('transfer', async () => {
       const input = base()
       const accepted = settle(await runner.run(`transfer:${targetSeatId}:${input.settingsVersion}`, 'manage_lobby_v1',
         () => ({ ...input, action: 'transfer_leader' as const, targetSeatId })), 'lobby')
-      if (accepted) dropInvite()
-      return accepted
+      return revoked(accepted)
     }),
     cancel: () => command('cancel', async () => {
       const input = base()

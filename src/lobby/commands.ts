@@ -38,8 +38,8 @@ export function createCommandRunner(transport: Transport, createId: () => string
         return { request, failure }
       }
     },
-    forget(name: RpcName) {
-      for (const id of held.keys()) if (id.startsWith(name + ':')) held.delete(id)
+    forget(name: RpcName, keyStart = '') {
+      for (const id of held.keys()) if (id.startsWith(name + ':' + keyStart)) held.delete(id)
     },
   }
 }

@@ -255,3 +255,18 @@ describe('stopping and readying again', () => {
     expect(second!.fix).toMatchObject({ fixId: fresh.fixId })
   })
 })
+
+describe('held invite rotation', () => {
+  it.each(['removeMember', 'transferLeader'] as const)('is not replayed after %s revoked it', async action => {
+    const { server, controller } = await setup()
+    server.fail('rotate_invite', 'NETWORK')
+    await controller.rotateInvite()
+    await controller[action](third)
+    server.change({ leaderSeatId: leader })
+    await vi.advanceTimersByTimeAsync(3000)
+    await controller.rotateInvite()
+    const rotations = server.sent('manage_lobby_v1').filter(input => input.action === 'rotate_invite')
+    expect(rotations[1]!.requestId).not.toBe(rotations[0]!.requestId)
+    expect(rotations[1]!.inviteToken).not.toBe(rotations[0]!.inviteToken)
+  })
+})
