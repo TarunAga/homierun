@@ -120,11 +120,34 @@ function ZoneMap({ ports, snapshot, position, paused }: {
   return <div ref={node} className="match__map" hidden={paused} />
 }
 
-function Live({ state, snapshot, controller, ports }: {
+function Alerts({ state, controller, output }: {
+  state: MatchState
+  controller: MatchController
+  output: CueOutput
+}) {
+  return <fieldset className="match__alerts">
+    <legend>Alerts</legend>
+    <div className="match__actions">
+      <button type="button" aria-pressed={state.sound !== 'off'} disabled={!output.soundSupported}
+        onClick={() => void controller.setSound(state.sound !== 'on')}>
+        Sound: {state.sound === 'on' ? 'on' : state.sound === 'blocked' ? 'blocked, tap to retry' : 'off'}
+      </button>
+      <button type="button" aria-pressed={state.vibration} disabled={!output.vibrationSupported}
+        onClick={() => controller.setVibration(!state.vibration)}>
+        Vibration: {state.vibration ? 'on' : 'off'}
+      </button>
+    </div>
+    {!output.vibrationSupported && <p>This browser does not support vibration.</p>}
+    <p>Warnings always appear as text. A silent or ringer switch can mute sound.</p>
+  </fieldset>
+}
+
+function Live({ state, snapshot, controller, ports, output }: {
   state: MatchState
   snapshot: LiveSnapshot
   controller: MatchController
   ports: MatchPorts
+  output: CueOutput
 }) {
   const pocketButton = useRef<HTMLButtonElement>(null)
   const wasPocket = useRef(false)
@@ -212,6 +235,7 @@ function Live({ state, snapshot, controller, ports }: {
         </button>
         <p>Keep your phone unlocked and this tab open. Locking the phone or switching apps can stop GPS.</p>
       </section>}
+      {!spectator && state.stopped === 'no' && <Alerts state={state} controller={controller} output={output} />}
       <Roster snapshot={snapshot} />
 
       {!spectator && state.stopped === 'no' && <div className="match__bar">
@@ -275,7 +299,8 @@ function Connected({
       <button type="button" onClick={controller.retryConnection}>Retry now</button>
       <button type="button" onClick={onHome}>Back to home</button>
     </main> : isLive(snapshot)
-      ? <Live state={state} snapshot={snapshot} controller={controller} ports={options.ports} />
+      ? <Live state={state} snapshot={snapshot} controller={controller} ports={options.ports}
+        output={options.cueOutput} />
       : snapshot.phase === 'waiting' ? <main className="match">
         <h1>Waiting to start</h1>
         <p>This match has not started yet.</p>

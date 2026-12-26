@@ -31,6 +31,9 @@
 .match__zones li + li::before { border-top: 3px dashed #fff }
 /* This screen shows its own zones and distance, so hide the map adapter's copies. */
 .match__map .homierun-map__key, .match__map .homierun-map__key + p { display: none }
+.match__alerts { border: 1px solid var(--line); border-radius: 14px; padding: .5rem 1rem .9rem; margin: 1rem 0 }
+.match__alerts p { color: var(--muted); font-size: .9rem }
+.match__actions { display: flex; flex-wrap: wrap; gap: .5rem }
 .match__roster { list-style: none; padding: 0; margin: 0 }
 .match__roster li {
   display: flex; justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem;
