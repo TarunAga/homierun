@@ -220,7 +220,7 @@ export async function main(args: readonly string[]): Promise<number> {
     }
     const extra = guests.slice(-3).map((guest, i) => new Phone(needed - 3 + i, guest, world, 'pressure'))
     phones.push(...guests.slice(0, -3).map((guest, index) => new Phone(index, guest, world)), ...extra)
-    await db?.startSampling()
+    await db?.startSampling(problem)
 
     for (const stage of stages) {
       if (stopping) break
@@ -273,7 +273,7 @@ export async function main(args: readonly string[]): Promise<number> {
     checkMs = 0
     const early = violations
     const delay = monitorEventLoopDelay({ resolution: 10 })
-    db?.drain()
+    const from = await db?.now() ?? 0
     if (db) await db.setAdmission(true, stage.lobbies)
     const statementsBefore = await db?.statements('sync_v1')
     const healthBefore = await db?.health()
@@ -284,7 +284,7 @@ export async function main(args: readonly string[]): Promise<number> {
       report.unfinishedStage = { name: stage.name, gamesFinished: results.length, ...summarize({
         requests, propagation: results.flatMap(({ propagation }) => propagation),
         // Lock waits are evaluated only at the end of a stage.
-        waits: [], lockSampleMs: null, minutes: elapsed(), matches: results.length, players: stage.players,
+        sampling: null, lockSampleMs, minutes: elapsed(), matches: results.length, players: stage.players,
       }) }
       save()
     }, 60_000)
@@ -366,7 +366,7 @@ export async function main(args: readonly string[]): Promise<number> {
     const busy = meter()
     clearInterval(watch)
     report.unfinishedStage = null
-    const sampled = db?.drain()
+    const sampled = db && await db.drain(from, await db.now())
     const health = await db?.health()
     for (const alert of health?.alerts ?? []) alerts.add(alert)
     const jobs = await db?.jobs(since) ?? null
@@ -385,7 +385,7 @@ export async function main(args: readonly string[]): Promise<number> {
 
     const summary = summarize({
       requests, propagation: results.flatMap(({ propagation }) => propagation),
-      waits: sampled?.waits ?? [], lockSampleMs: db ? lockSampleMs : null, minutes, matches: results.length, players: stage.players,
+      sampling: sampled?.sampling ?? null, lockSampleMs, minutes, matches: results.length, players: stage.players,
     })
     const firstGames = [...results].sort((a, b) => a.startedAt - b.startedAt).slice(0, teams.length)
     const spread = (values: number[]) => values.length === teams.length ? Math.max(...values) - Math.min(...values) : Infinity

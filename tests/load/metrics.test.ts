@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { Sampling } from './database'
 import { exitCode, judge, verdict, type StageFacts } from './budget'
 import { heartbeatOverlap, lockWaitBound, percentiles, summarize, type RequestRecord } from './metrics'
 
@@ -13,7 +14,7 @@ function facts(requests: RequestRecord[], change: Partial<StageFacts> = {}): Sta
   return {
     name: 'test', minMinutes: 1, violations: 0, scenarios: { turnover: true }, alerts: [], slowestJobMs: 20, clientDelayMs: 16,
     summary: summarize({
-      requests, waits: [], lockSampleMs: 50, minutes: 2, matches: 1, players: 20,
+      requests, sampling: { waits: [], coverage: 1, gaps: [], spanMs: 120_000 }, lockSampleMs: 50, minutes: 2, matches: 1, players: 20,
       propagation: [{ kind: 'elimination', ms: 2900 }, { kind: 'reveal', ms: 100 }],
     }),
     ...change,
@@ -28,11 +29,20 @@ describe('numbers', () => {
       .toEqual({ count: 100, mean: 50.5, p50: 50, p95: 95, p99: 99, max: 100 })
   })
 
+  const sampled = (change: Partial<Sampling> = {}): Sampling => ({ waits: [], coverage: 1, gaps: [], spanMs: 60_000, ...change })
   it('never reports lock waits below what sampling can prove', () => {
-    expect(lockWaitBound([], 1000, 50)).toMatchObject({ p95: 50, max: 50 })
+    expect(lockWaitBound(sampled(), 1000, 50)).toMatchObject({ p95: 75, max: 75 })
     const waits = Array.from({ length: 49 }, () => ({ ms: 400, type: 'tuple' }))
-    expect(lockWaitBound(waits, 1000, 50)).toMatchObject({ p95: 50, max: 450 })
-    expect(lockWaitBound([...waits, ...waits], 1000, 50)).toMatchObject({ p95: 450 })
+    expect(lockWaitBound(sampled({ waits }), 1000, 50)).toMatchObject({ p95: 75, max: 475 })
+    expect(lockWaitBound(sampled({ waits: [...waits, ...waits] }), 1000, 50)).toMatchObject({ p95: 475 })
+  })
+  it('reports no lock waits when the sampler was dead, slow or blind for a while', () => {
+    expect(lockWaitBound(sampled({ coverage: 0 }), 1000, 50)).toBeNull()
+    expect(lockWaitBound(sampled({ coverage: 0.89 }), 1000, 50)).toBeNull()
+    expect(lockWaitBound(sampled({ gaps: [1001] }), 1000, 50)).toBeNull()
+  })
+  it('assumes the worst for requests in a gap', () => {
+    expect(lockWaitBound(sampled({ gaps: Array<number>(8).fill(500) }), 1000, 50)).toMatchObject({ p95: 575 })
   })
 
   it('tells phones in step from phones spread over the cycle', () => {
@@ -48,7 +58,7 @@ describe('numbers', () => {
     const summary = summarize({
       requests: [...many(10, () => ({})), record({ group: 'pressure', ms: 9000, result: 'failed', code: '503' }),
         record({ result: 'cut', ms: 1 })],
-      propagation: [], waits: [], lockSampleMs: null, minutes: 1, matches: 2, players: 20,
+      propagation: [], sampling: null, lockSampleMs: 50, minutes: 1, matches: 2, players: 20,
     })
     expect(summary.latencyMs.sync).toMatchObject({ count: 10, max: 20 })
     expect(summary.failures).toMatchObject({ unexpected: 0, share: 0, codes: { 'sync_v1 failed 503': 1 } })

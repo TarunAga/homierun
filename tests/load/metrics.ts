@@ -1,4 +1,5 @@
 // Collects numbers during a run and turns them into the measures of the capacity budget in plan.md.
+import type { Sampling } from './database'
 import type { Propagation } from './ledger'
 
 /** Budgeted games, or the extra small lobby that is pushed over its limits on purpose. */
@@ -44,15 +45,21 @@ export function percentiles(values: readonly number[]): Percentiles | null {
   }
 }
 
+/** Below this share of the expected samples, or with a longer gap, lock waits count as not measured. */
+export const sampleLimits = { coverage: 0.9, longestGapMs: 1000 }
+
 /**
- * Waits shorter than the sampling interval can be missed, and a wait can last one interval longer than its
- * last sighting. So add one interval to every sighting and count every other request as one interval.
- * The result is an upper bound.
+ * An upper bound for lock waits, or null when the sampler saw too little. A wait can last until just before the
+ * next sample, and a shorter one can be missed. So every request gets at least one and a half intervals, and
+ * every sighting that much more. Requests that fell into a longer gap count as waiting for all of it.
  */
-export function lockWaitBound(waits: readonly LockWait[], requests: number, intervalMs: number) {
-  const seen = waits.map(({ ms }) => ms + intervalMs)
-  const unseen = Math.max(0, requests - seen.length)
-  return percentiles([...seen, ...Array<number>(unseen).fill(intervalMs)])
+export function lockWaitBound({ waits, coverage, gaps, spanMs }: Sampling, requests: number, intervalMs: number) {
+  if (coverage < sampleLimits.coverage || gaps.some(gap => gap > sampleLimits.longestGapMs)) return null
+  const margin = intervalMs * 1.5
+  const seen = waits.map(({ ms }) => ms + margin)
+  const blind = gaps.flatMap(gap => Array<number>(Math.ceil(requests * gap / Math.max(1, spanMs))).fill(gap + margin))
+  const unseen = Math.max(0, requests - seen.length - blind.length)
+  return percentiles([...seen, ...blind, ...Array<number>(unseen).fill(margin)])
 }
 
 /**
@@ -87,8 +94,9 @@ export function heartbeatOverlap(requests: readonly RequestRecord[], players: nu
 export interface StageNumbers {
   requests: RequestRecord[]
   propagation: Propagation[]
-  waits: LockWait[]
-  lockSampleMs: number | null
+  /** Null without a database. */
+  sampling: Sampling | null
+  lockSampleMs: number
   minutes: number
   matches: number
   players: number
@@ -96,7 +104,7 @@ export interface StageNumbers {
 
 const mean = (values: number[]) => values.length ? round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0
 
-export function summarize({ requests, propagation, waits, lockSampleMs, minutes, matches, players }: StageNumbers) {
+export function summarize({ requests, propagation, sampling, lockSampleMs, minutes, matches, players }: StageNumbers) {
   const game = requests.filter(({ group }) => group === 'game')
   // A connection that this run cut by itself says nothing about the service.
   const answered = game.filter(({ result }) => result !== 'cut')
@@ -157,12 +165,14 @@ export function summarize({ requests, propagation, waits, lockSampleMs, minutes,
       sentPerMatch: matches ? Math.round((total('requestBytes') + total('requestHeaderBytes')) / matches) : null,
       receivedPerMatch: matches ? Math.round((total('responseBytes') + total('responseHeaderBytes')) / matches) : null,
     },
-    lockWaitMs: lockSampleMs === null ? null : {
+    lockWaitMs: sampling && {
       sampledEveryMs: lockSampleMs,
-      upperBound: lockWaitBound(waits, answered.length, lockSampleMs),
-      seen: percentiles(waits.map(({ ms }) => ms)),
-      byType: Object.fromEntries([...new Set(waits.map(({ type }) => type))].sort()
-        .map(type => [type, waits.filter(wait => wait.type === type).length])),
+      coverage: Math.floor(sampling.coverage * 1000) / 1000,
+      longestGapMs: Math.round(Math.max(0, ...sampling.gaps)),
+      upperBound: lockWaitBound(sampling, answered.length, lockSampleMs),
+      seen: percentiles(sampling.waits.map(({ ms }) => ms)),
+      byType: Object.fromEntries([...new Set(sampling.waits.map(({ type }) => type))].sort()
+        .map(type => [type, sampling.waits.filter(wait => wait.type === type).length])),
     },
   }
 }

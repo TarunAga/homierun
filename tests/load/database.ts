@@ -59,14 +59,27 @@ export interface Health {
   tables: Record<string, { rows: number; bytes: number }>
 }
 
-interface Tick { connections: number; active: number }
+interface Tick { at: number; connections: number; active: number }
+
+/** What the lock sampler saw of one stage. Seconds are server time. */
+export interface Sampling {
+  waits: LockWait[]
+  /** Share of the expected samples that arrived. */
+  coverage: number
+  /** Times without a sample that were longer than usual, in milliseconds. */
+  gaps: number[]
+  spanMs: number
+}
+
+/** A pause of up to half an interval more is normal. A wait can hide completely only in a longer one. */
+const usualGapMs = lockSampleMs * 1.5
 
 export class Database {
   private readonly container: string
   private readonly children: Process[] = []
-  private readonly open = new Map<number, { start: number; last: number; type: string }>()
+  /** By transaction. A pooled connection serves many requests, but each request is one transaction. */
+  private readonly open = new Map<string, { start: number; last: number; type: string }>()
   private readonly holds: { from: number; to: number }[] = []
-  private waits: (LockWait & { start: number })[] = []
   private ticks: Tick[] = []
   private processor = new Map<string, number[]>()
 
@@ -162,31 +175,45 @@ export class Database {
     return Number(await this.query(`select count(*) from auth.users where id = any (${list(guests)});`))
   }
 
-  async startSampling() {
+  /** `lost` hears of a sampler that ends or complains while it should run. */
+  async startSampling(lost: (text: string) => void) {
     await this.stopSampler()
+    this.sampling = true
     const locks = this.launch('docker', ['exec', '-i', '-e', `PGAPPNAME=${sampler}`, this.container,
       'psql', '-U', 'postgres', '-d', 'postgres', '-XqAt'])
     this.children.push(locks)
+    this.guard(locks, 'The lock sampler', lost)
     this.lines(locks, line => this.tick(line))
     locks.stdin.end(`select extract(epoch from clock_timestamp()),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'),
       (select count(*) from pg_stat_activity where backend_type = 'client backend' and application_name <> '${sampler}'
         and state = 'active'),
-      (select coalesce(json_agg(json_build_array(pid, extract(epoch from waitstart), locktype)), '[]')
+      (select coalesce(json_agg(json_build_array(virtualtransaction, extract(epoch from waitstart), locktype)), '[]')
         from pg_locks where not granted and waitstart is not null) \\watch i=${lockSampleMs / 1000}\n`)
 
     const containers = ['db', 'rest', 'auth', 'kong'].map(part => `supabase_${part}_${this.project}`)
     const stats = this.launch('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}', ...containers])
     this.children.push(stats)
+    this.guard(stats, 'The processor sampler', lost)
     this.lines(stats, line => {
       const found = /supabase_(db|rest|auth|kong)_\S+ ([\d.]+)%/.exec(line)
       if (found) this.processor.set(found[1]!, [...this.processor.get(found[1]!) ?? [], Number(found[2])])
     })
   }
 
+  private sampling = false
+  private guard(child: Process, name: string, lost: (text: string) => void) {
+    let complained = false
+    child.on('error', error => { if (this.sampling) lost(`${name} failed: ${error.message}`) })
+    child.on('close', code => { if (this.sampling) lost(`${name} stopped with code ${code}`) })
+    child.stderr.setEncoding('utf8').on('data', (text: string) => {
+      if (this.sampling && !complained) lost(`${name} reported: ${text.trim().split('\n')[0]!.slice(0, 200)}`)
+      complained = true
+    })
+  }
+
   private lines(child: Process, take: (line: string) => void) {
     let rest = ''
-    child.on('error', () => {})
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       const parts = (rest + chunk).split('\n')
       rest = parts.pop() ?? ''
@@ -197,35 +224,35 @@ export class Database {
   tick(line: string) {
     const [now, connections, active, waits] = line.split('|')
     if (!waits?.startsWith('[')) return
-    this.ticks.push({ connections: Number(connections), active: Number(active) })
     const at = Number(now)
-    for (const [pid, start, type] of JSON.parse(waits) as [number, number, string][]) {
-      const known = this.open.get(pid)
-      // A request can queue for the row and then for its owner. Count such a pair as one wait.
-      if (known && start - known.last <= 2 * lockSampleMs / 1000) {
-        known.last = at
-        continue
-      }
-      if (known) this.close(known)
-      this.open.set(pid, { start, last: at, type })
+    this.ticks.push({ at, connections: Number(connections), active: Number(active) })
+    for (const [transaction, start, type] of JSON.parse(waits) as [string, number, string][]) {
+      // A request can queue for the row and then for its owner. Count both, and the time between, as one wait.
+      const known = this.open.get(transaction)
+      if (known) known.last = at
+      else this.open.set(transaction, { start, last: at, type })
     }
   }
 
-  private close({ start, last, type }: { start: number; last: number; type: string }) {
-    this.waits.push({ start, ms: Math.max(0, last - start) * 1000, type })
-  }
+  /** Server time in seconds. */
+  async now() { return Number(await this.query('select extract(epoch from clock_timestamp());')) }
 
-  /** Everything sampled since the last call. */
-  drain() {
-    for (const wait of this.open.values()) this.close(wait)
+  /** Everything sampled between two server times. Forgets it afterwards. */
+  async drain(from: number, to: number) {
+    // The last samples can still be on their way.
+    for (let i = 0; i < 20 && (this.ticks.at(-1)?.at ?? 0) < to; i++) await new Promise(done => setTimeout(done, 100))
+    const held = (start: number) => this.holds.some(hold => start >= hold.from - 0.1 && start <= hold.to + 0.1)
+    const ticks = this.ticks.filter(({ at }) => at >= from && at <= to)
+    const edges = [from, ...ticks.map(({ at }) => at), to]
+    const sampling: Sampling = {
+      waits: [...this.open.values()].filter(({ start }) => start >= from && start <= to && !held(start))
+        .map(({ start, last, type }) => ({ ms: Math.max(0, last - start) * 1000, type })),
+      coverage: ticks.length / Math.max(1, (to - from) * 1000 / lockSampleMs),
+      gaps: edges.slice(1).map((at, i) => (at - edges[i]!) * 1000).filter(gap => gap > usualGapMs),
+      spanMs: (to - from) * 1000,
+    }
+    const result = { sampling, ticks, processor: Object.fromEntries(this.processor) }
     this.open.clear()
-    const held = (start: number) => this.holds.some(({ from, to }) => start >= from - 0.1 && start <= to + 0.1)
-    const result = {
-      waits: this.waits.filter(({ start }) => !held(start)).map(({ ms, type }) => ({ ms, type })),
-      ticks: this.ticks,
-      processor: Object.fromEntries(this.processor),
-    }
-    this.waits = []
     this.ticks = []
     this.processor = new Map()
     return result
@@ -237,6 +264,7 @@ export class Database {
   }
 
   async stop() {
+    this.sampling = false
     await this.stopSampler().catch(() => {})
     for (const child of this.children.splice(0)) child.kill()
   }
