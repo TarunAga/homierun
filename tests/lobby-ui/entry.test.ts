@@ -30,9 +30,9 @@ describe('create and join', () => {
     expect(store.load(server.lobby.lobbyId)).toEqual({ inviteToken: first!.inviteToken, joinCode: first!.joinCode })
   })
 
-  it.each(['REQUEST_CONFLICT', 'INVITE_UNAVAILABLE'] as const)('regenerates after a collision (%s)', async code => {
+  it('regenerates after a token or code collision', async () => {
     const server = createFakeServer()
-    server.fail('create_lobby_v1', code)
+    server.fail('create_lobby_v1', 'INVITE_UNAVAILABLE')
     const result = await createLobby(createCommandRunner(server.transport), memoryStore().store, 'Aster', settings)
     expect(result.ok).toBe(true)
     const [first, second] = server.sent('create_lobby_v1')
@@ -40,9 +40,17 @@ describe('create and join', () => {
     expect(second!.inviteToken).not.toBe(first!.inviteToken)
   })
 
+  it('does not treat a reused-requestId conflict as a collision', async () => {
+    const server = createFakeServer()
+    server.fail('create_lobby_v1', 'REQUEST_CONFLICT')
+    const result = await createLobby(createCommandRunner(server.transport), memoryStore().store, 'Aster', settings)
+    expect(result).toMatchObject({ ok: false, code: 'REQUEST_CONFLICT' })
+    expect(server.sent('create_lobby_v1')).toHaveLength(1)
+  })
+
   it('stops regenerating after three tries', async () => {
     const server = createFakeServer()
-    server.fail('create_lobby_v1', 'REQUEST_CONFLICT', 'REQUEST_CONFLICT', 'REQUEST_CONFLICT')
+    server.fail('create_lobby_v1', 'INVITE_UNAVAILABLE', 'INVITE_UNAVAILABLE', 'INVITE_UNAVAILABLE')
     const { store, data } = memoryStore()
     const result = await createLobby(createCommandRunner(server.transport), store, 'Aster', settings)
     expect(result).toMatchObject({ ok: false })

@@ -121,7 +121,7 @@ describe('lobby controller', () => {
 
   it('saves rotated material only once the server accepts it', async () => {
     const { server, controller, state, invites } = await setup()
-    server.fail('rotate_invite', 'REQUEST_CONFLICT')
+    server.fail('rotate_invite', 'INVITE_UNAVAILABLE')
     await controller.rotateInvite()
     const [first, second] = server.sent('manage_lobby_v1')
     expect(second!.inviteToken).not.toBe(first!.inviteToken)

@@ -22,6 +22,9 @@ const messages: Record<ErrorCode, string> = {
 }
 
 const overrides: Partial<Record<Situation, Partial<Record<ErrorCode, string>>>> = {
+  lobby: {
+    INVITE_UNAVAILABLE: 'Couldn’t create a new invite. Try again.',
+  },
   create: {
     FORBIDDEN: 'You can’t create a lobby right now. Leave or finish your current lobby first.',
     CAPACITY_REACHED: 'HomieRun can’t open another lobby right now.',

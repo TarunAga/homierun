@@ -190,7 +190,8 @@ export function createLobbyController({
         const outcome = await runner.run('rotate:' + input.settingsVersion, 'manage_lobby_v1',
           () => ({ ...input, action: 'rotate_invite' as const, ...makeInvite() }))
         const code = outcome.reply && !outcome.reply.ok ? outcome.reply.code : undefined
-        if ((code === 'REQUEST_CONFLICT' || code === 'INVITE_UNAVAILABLE') && attempt < 3) continue
+        // The server answers a token or code collision this way.
+        if (code === 'INVITE_UNAVAILABLE' && attempt < 3) continue
         const accepted = settle(outcome, 'lobby')
         const sent = outcome.request.input
         if (accepted && sent.action === 'rotate_invite') {

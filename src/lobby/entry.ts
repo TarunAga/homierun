@@ -28,7 +28,7 @@ export async function createLobby(
       return { ok: true, lobbyId: reply.snapshot.lobbyId }
     }
     // A token or code collision: make new material, under a new requestId.
-    const collision = reply.code === 'REQUEST_CONFLICT' || reply.code === 'INVITE_UNAVAILABLE'
+    const collision = reply.code === 'INVITE_UNAVAILABLE'
     if (!collision || attempt === 3) {
       return {
         ok: false, code: reply.code,
