@@ -6,6 +6,7 @@ import {
   type WatchLobby,
 } from './controller'
 import { createBrowserCueOutput, type CueOutput } from './cues'
+import { PocketMode } from './PocketMode'
 import {
   awayText, edgeDistanceText, edgeInfo, edgeWarnings, formatRadius, formatSeconds, isLive, isSealed,
   outcomeText, phaseTitle, resultText, roundNumber, timerLabel, viewKind, type LiveSnapshot,
@@ -125,6 +126,13 @@ function Live({ state, snapshot, controller, ports }: {
   controller: MatchController
   ports: MatchPorts
 }) {
+  const pocketButton = useRef<HTMLButtonElement>(null)
+  const wasPocket = useRef(false)
+  useEffect(() => {
+    if (wasPocket.current && !state.pocket) pocketButton.current?.focus()
+    wasPocket.current = state.pocket
+  }, [state.pocket])
+
   const spectator = viewKind(snapshot) === 'spectator'
   const sharing = !spectator && state.stopped === 'no'
   const edge = edgeInfo({
@@ -136,7 +144,7 @@ function Live({ state, snapshot, controller, ports }: {
   const outcome = spectator && self ? outcomeOf(self) : null
 
   return <>
-    <main className="match">
+    <main className="match" inert={state.pocket}>
       <p className="match__eyebrow">{spectator ? 'Spectating' : 'HomieRun'}</p>
       <h1>{phaseTitle(snapshot)}</h1>
       {spectator && <p className="match__card">
@@ -195,15 +203,22 @@ function Live({ state, snapshot, controller, ports }: {
             ? `Next zone: ${formatRadius(snapshot.nextZone.radiusM)} radius`
             : 'Final round: no next zone'}</li>
         </ul>
-        <ZoneMap ports={ports} snapshot={snapshot} position={sharing ? state.position : null} paused={false} />
+        <ZoneMap ports={ports} snapshot={snapshot} position={sharing ? state.position : null} paused={state.pocket} />
       </section>
 
+      {sharing && <section className="match__card" aria-label="Pocket Mode">
+        <button type="button" className="match__primary" ref={pocketButton} onClick={controller.enterPocket}>
+          Pocket Mode
+        </button>
+        <p>Keep your phone unlocked and this tab open. Locking the phone or switching apps can stop GPS.</p>
+      </section>}
       <Roster snapshot={snapshot} />
 
       {!spectator && state.stopped === 'no' && <div className="match__bar">
         <button type="button" className="match__stop" onClick={controller.stopSharing}>Stop sharing</button>
       </div>}
     </main>
+    {state.pocket && <PocketMode state={state} snapshot={snapshot} edge={edge} controller={controller} />}
   </>
 }
 
