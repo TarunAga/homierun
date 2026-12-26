@@ -151,14 +151,27 @@ function Live({ state, snapshot, controller, ports, output }: {
   output: CueOutput
 }) {
   const pocketButton = useRef<HTMLButtonElement>(null)
-  const wasPocket = useRef(false)
-  useEffect(() => {
-    if (wasPocket.current && !state.pocket) pocketButton.current?.focus()
-    wasPocket.current = state.pocket
-  }, [state.pocket])
-
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The stopped and spectator cards never appear together.
+  const status = useRef<HTMLDivElement>(null)
   const spectator = viewKind(snapshot) === 'spectator'
-  const sharing = !spectator && state.stopped === 'no'
+  const { pocket, needsConsent } = state
+  const stopped = state.stopped !== 'no'
+  const shown = useRef<{ pocket: boolean, stopped: boolean, spectator: boolean, needsConsent: boolean }>(null)
+  useEffect(() => {
+    const before = shown.current
+    shown.current = { pocket, stopped, spectator, needsConsent }
+    if (!before) return
+    // Each of these removes the control the player just used, which drops focus to the body.
+    const left = before.pocket && !pocket
+    const removed = left || before.stopped !== stopped || (!before.spectator && spectator)
+      || (before.needsConsent && !needsConsent)
+    if (!removed || (document.activeElement && document.activeElement !== document.body)) return
+    const target = (left && pocketButton.current) || status.current || heading.current
+    target?.focus()
+  }, [pocket, stopped, spectator, needsConsent])
+
+  const sharing = !spectator && !stopped
   const edge = edgeInfo({
     center: snapshot.settings.center, current: snapshot.currentZone,
     next: snapshot.nextZone, position: state.position,
@@ -168,8 +181,8 @@ function Live({ state, snapshot, controller, ports, output }: {
   return <>
     <main className="match" inert={state.pocket}>
       <p className="match__eyebrow">{spectator ? 'Spectating' : 'HomieRun'}</p>
-      <h1>{phaseTitle(snapshot)}</h1>
-      {spectator && <p className="match__card">{eliminationText(snapshot)}</p>}
+      <h1 ref={heading} tabIndex={-1}>{phaseTitle(snapshot)}</h1>
+      {spectator && <div className="match__card" ref={status} tabIndex={-1}>{eliminationText(snapshot)}</div>}
       <div className="match__timer">
         <span id="match-timer-label">{timerLabel(snapshot)}</span>
         <strong role="timer" aria-live="off" aria-labelledby="match-timer-label">
@@ -203,7 +216,7 @@ function Live({ state, snapshot, controller, ports, output }: {
       {sharing && state.needsConsent && <div className="match__card">
         <LocationPermission permission={state.permission} onEnable={controller.shareLocation} />
       </div>}
-      {!spectator && state.stopped !== 'no' && <div className="match__card">
+      {!spectator && stopped && <div className="match__card" ref={status} tabIndex={-1}>
         <p role="status">
           {state.stopped === 'sending' ? 'Sharing stopped on this phone. Telling the server…'
             : state.stopped === 'confirmed' ? 'Location sharing is off.'

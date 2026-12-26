@@ -240,6 +240,35 @@ test('handles denied, unsupported and revoked wake locks', async ({ page }) => {
   await expect(page.getByText(/cannot keep the screen awake/)).toBeVisible()
 })
 
+test('moves focus to the status card or heading when the focused control disappears', async ({ page }) => {
+  const stopped = page.locator('.match__card').filter({ hasText: 'Share location again' })
+  await open(page, { permission: 'prompt' })
+  await page.getByRole('button', { name: 'Enable location' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+  await expect(page.getByText('GPS ready.')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Stop sharing' }).press('Enter')
+  await expect(stopped).toBeFocused()
+  await page.getByRole('button', { name: 'Share location again' }).press('Enter')
+  await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
+
+  await enter(page)
+  await pocket(page).getByRole('button', { name: 'Stop sharing' }).tap()
+  await expect(stopped).toBeFocused()
+  await page.getByRole('button', { name: 'Share location again' }).click()
+
+  await page.evaluate(() => window.harness.set('active'))
+  await enter(page)
+  await page.evaluate(() => window.harness.set('active', { eligible: false }))
+  await expect(page.locator('.match__card').filter({ hasText: 'You are out' })).toBeFocused()
+})
+
+test('leaves focus alone while the first screen settles', async ({ page }) => {
+  await open(page, { permission: 'prompt' })
+  await expect(page.getByRole('button', { name: 'Enable location' })).toBeVisible()
+  await expect(page.locator('body')).toBeFocused()
+})
+
 test('releases a wake lock that resolves after exit', async ({ page }) => {
   await open(page, { lock: 'hold' })
   await enter(page)
