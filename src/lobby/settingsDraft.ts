@@ -53,6 +53,16 @@ export function setRounds(draft: Draft, roundSeconds: string[]): Draft {
   }
 }
 
+/** Takes the removed round's own break with it. The last round takes the break before it. */
+export function removeRound(draft: Draft, at: number): Draft {
+  const gone = Math.min(at, draft.breakSeconds.length - 1)
+  return {
+    ...draft,
+    roundSeconds: draft.roundSeconds.filter((_, i) => i !== at),
+    breakSeconds: draft.breakSeconds.filter((_, i) => i !== gone),
+  }
+}
+
 export function formatPoints(points: Point[]) {
   return points.map(({ lat, lng }) => `${Number(lat.toFixed(6))}, ${Number(lng.toFixed(6))}`).join('\n')
 }

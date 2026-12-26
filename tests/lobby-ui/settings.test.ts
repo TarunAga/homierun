@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  automaticBreaks, defaultDraft, draftFrom, duration, fromMeters, setRounds, toMeters, validateDraft,
+  automaticBreaks, defaultDraft, draftFrom, duration, fromMeters, removeRound, setRounds, toMeters, validateDraft,
 } from '../../src/lobby/settingsDraft'
 
 const draft = { ...defaultDraft, lat: '0', lng: '0' }
@@ -76,5 +76,17 @@ describe('settings draft', () => {
 
   it('formats durations', () => {
     expect([duration(45), duration(120), duration(1027)]).toEqual(['45 s', '2 min', '17 min 7 s'])
+  })
+})
+
+describe('removing a round', () => {
+  const custom = { ...draft, roundSeconds: ['300', '240', '180', '120'], breakSeconds: ['40', '50', '60'] }
+
+  it.each([
+    [0, ['240', '180', '120'], ['50', '60']],
+    [1, ['300', '180', '120'], ['40', '60']],
+    [3, ['300', '240', '180'], ['40', '50']],
+  ])('drops the break that belonged to round %i', (at, roundSeconds, breakSeconds) => {
+    expect(removeRound(custom, at)).toMatchObject({ roundSeconds, breakSeconds })
   })
 })

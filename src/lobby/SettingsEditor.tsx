@@ -4,7 +4,7 @@ import { TrackingStatus } from '../location/status'
 import { createCommandRunner } from './commands'
 import { errorText, failureText } from './messages'
 import { ParkOutline } from './ParkOutline'
-import { automaticBreaks, setRounds, validateDraft, type Draft } from './settingsDraft'
+import { automaticBreaks, removeRound, setRounds, validateDraft, type Draft } from './settingsDraft'
 import type { LocationSession } from './useLocationSession'
 import { Alert, Field, useNow } from './ui'
 import { ZonePreview, type Preview } from './ZonePreview'
@@ -124,7 +124,7 @@ export function SettingsEditor({
             onChange={event => set({ roundSeconds: draft.roundSeconds.map((old, at) => at === i ? event.target.value : old) })} />
           {draft.roundSeconds.length > 1 &&
             <button type="button" aria-label={`Remove round ${i + 1}`}
-              onClick={() => onChange(setRounds(draft, draft.roundSeconds.filter((_, at) => at !== i)))}>Remove</button>}
+              onClick={() => onChange(removeRound(draft, i))}>Remove</button>}
         </div>
         {i < draft.roundSeconds.length - 1 &&
           <Field label={`Break after round ${i + 1} (seconds)`} type="number" inputMode="numeric"
