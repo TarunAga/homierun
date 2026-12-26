@@ -32,7 +32,7 @@ function set(name: Name, patch: object = {}, remaining = 200) {
 set((params.get('phase') ?? 'sealed') as Name, JSON.parse(params.get('patch') ?? '{}') as object,
   Number(params.get('remaining') ?? 200))
 
-const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, lockRequests: 0, locks: 0 }
+const counts = { syncs: 0, stops: 0, watches: 0, watchesStarted: 0, watchesCleared: 0, lockRequests: 0, locks: 0 }
 const cues: string[] = []
 let online = true
 let errorCode: 'NOT_MEMBER' | null = null
@@ -77,7 +77,7 @@ const geolocation = {
     return id
   },
   clearWatch(id: number) {
-    watchers.delete(id)
+    if (watchers.delete(id)) counts.watchesCleared++
     counts.watches = watchers.size
   },
   getCurrentPosition(fix: PositionCallback, error: PositionErrorCallback) {
@@ -133,7 +133,9 @@ Object.defineProperty(window, 'AudioContext', {
   },
 })
 
+let unmount = () => {}
 const harness = {
+  unmount() { unmount() },
   counts, cues, set, gps, emit,
   advance(ms: number) { advanced += ms },
   offline(value: boolean) { online = !value },
@@ -162,7 +164,9 @@ const ports = {
 }
 const watchLobby = createMonitor(transport, nowMs)
 
-createRoot(document.getElementById('root')!).render(<StrictMode>
+const root = createRoot(document.getElementById('root')!)
+unmount = () => root.unmount()
+root.render(<StrictMode>
   <MatchScreen lobbyId={current!.lobbyId} ports={ports} watchLobby={watchLobby}
     onHome={() => { document.body.dataset.home = 'yes' }} />
 </StrictMode>)

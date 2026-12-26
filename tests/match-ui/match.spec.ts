@@ -181,6 +181,27 @@ test('stops sharing from Pocket Mode in one tap and stays stopped after reload',
   await expect(page.getByText('GPS ready.')).toBeVisible()
 })
 
+const endings: [string, (page: Page) => Promise<unknown>][] = [
+  ['Stop sharing', page => page.getByRole('button', { name: 'Stop sharing' }).click()],
+  ['visible elimination', page => page.evaluate(() => window.harness.set('active', { eligible: false }))],
+  ['cancellation', page => page.evaluate(() => window.harness.set('cancelled'))],
+  ['finish', page => page.evaluate(() => window.harness.set('finished'))],
+  ['unmount', page => page.evaluate(() => window.harness.unmount())],
+]
+for (const [name, end] of endings) {
+  test(`clears the GPS watch on ${name} and never restarts it`, async ({ page }) => {
+    await open(page)
+    await expect(page.getByText('GPS ready.')).toBeVisible()
+    // Exactly one live watchPosition, with no clearWatch outstanding.
+    expect(await counts(page)).toMatchObject({ watchesStarted: 1, watchesCleared: 0, watches: 1 })
+    await end(page)
+    await expect.poll(() => counts(page)).toMatchObject({ watchesStarted: 1, watchesCleared: 1, watches: 0 })
+    // Longer than a heartbeat and the provider's refresh timer.
+    await page.waitForTimeout(4_000)
+    expect(await counts(page)).toMatchObject({ watchesStarted: 1, watchesCleared: 1, watches: 0 })
+  })
+}
+
 test('handles denied, unsupported and revoked wake locks', async ({ page }) => {
   await open(page, { lock: 'deny' })
   await enter(page)
