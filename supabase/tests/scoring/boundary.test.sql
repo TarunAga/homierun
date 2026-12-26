@@ -53,6 +53,8 @@ select is(pg_temp.walk(3, '{{206,40,5},{206,41.999,5}}'), 'none', 'Under 2 s apa
 select is(pg_temp.walk(3, '{{206,42,5}}'), '01 disqualified', 'Exactly 2 s from the first');
 select is(pg_temp.walk(4, '{{206,40,5},{206,50.001,5}}'), 'none', 'Over 10 s apart');
 select is(pg_temp.walk(4, '{{206,60.001,5}}'), '01 disqualified', 'Exactly 10 s after the new first');
+select scoring_test.sync(9, 1, 42, scoring_test.fix(9, 40, 206)), scoring_test.sync(9, 1, 51, scoring_test.fix(9, 51, 206));
+select is(scoring_test.outcomes(9), null, 'Captured 11 s apart but received 9 s apart');
 select scoring_test.sync(5, 1, 40, scoring_test.fix(5, 40, 206, 5, scoring_test.uuid(5, 1)));
 select scoring_test.sync(5, 1, 43, scoring_test.fix(5, 43, 206, 5, scoring_test.uuid(5, 1)));
 select is(scoring_test.outcomes(5), null, 'The same reading sent twice is one reading');

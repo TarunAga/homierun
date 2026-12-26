@@ -74,6 +74,10 @@ select is(pg_temp.play(23, '{{2,180,40,40,5},{1,190,40,40,5},{1,197,42,42,5},{1,
 select is(pg_temp.play(24, '{{2,180,40,40,5},{1,197,40,40,5},{2,180,43,43,5},{1,197,43,43,5}}'), 'none', 'An uncertain hider is not caught');
 select is(pg_temp.play(25, '{{2,197,40,40,5},{1,180,40,40,5},{2,197,43,43,5},{1,180,43,43,5}}'), 'none', 'An uncertain tagger catches nobody');
 select is(pg_temp.play(26, '{{2,206,40,40,5},{1,190,40,40,5},{2,206,43,43,5},{1,190,43,43,5},{2,206,46,46,5},{1,190,46,46,5}}'), 'none', 'Nor does one outside');
+-- An unusable counterpart cannot serve as the first of two observations.
+select is(pg_temp.play(34, '{{2,206,40,40,5},{1,185,41,41,5},{2,190,43,43,5},{1,185,44,44,5}}'), 'none', 'Not an outside tagger');
+select is(pg_temp.play(35, '{{1,206,40,40,5},{2,185,41,41,5},{1,190,43,43,5},{2,185,44,44,5}}'), 'none', 'Not an outside hider');
+select is(pg_temp.play(36, '{{2,0,40,40,5},{1,24,51,44,5},{2,0,52,47,5},{1,24,53,48,5}}'), 'none', 'Not a reading that has since turned 11 s old');
 select is(pg_temp.play(27, '{{2,190,40,40,5},{1,190,40,40,5},{1,206,43,43,5},{2,190,43,43,5},{1,206,46,46,5},{2,190,46,46,5}}'), '01 disqualified',
   'Leaving beats a catch');
 select is(pg_temp.play(28, '{{3,0,40,40,5},{1,0,40,40,5},{3,0,43,43,5},{1,0,43,43,5}}'), 'none', 'Hiders do not catch each other');

@@ -119,5 +119,9 @@ create function pg_temp.break_reply() returns trigger language plpgsql as $$ beg
 create trigger broken before update on game.members for each row execute function pg_temp.break_reply();
 select throws_ok(format('select scoring_test.rpc(%L, %L, %L)', name, clock_test.guest(6, 1), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(6)))),
   'PT503', 'UNAVAILABLE', name || ' hides an unexpected failure') from unnest(array['resume_v1', 'stop_tracking_v1']) name;
+create or replace function pg_temp.break_reply() returns trigger language plpgsql as $$
+  begin raise query_canceled using message = 'secret detail'; end $$;
+select throws_ok(format('select scoring_test.rpc(%L, %L, %L)', name, clock_test.guest(6, 1), pg_temp.input(jsonb_build_object('lobbyId', clock_test.lobby(6)))),
+  'PT503', 'UNAVAILABLE', name || ' hides a timeout') from unnest(array['resume_v1', 'stop_tracking_v1']) name;
 select * from finish();
 rollback;
