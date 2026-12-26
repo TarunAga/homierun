@@ -66,8 +66,9 @@ select is(pg_temp.rounds(pg_temp.square(at, 60), '{"roundSeconds":[60],"catchM":
 select is(pg_temp.rounds(pg_temp.square(at, 100), '{"roundSeconds":[60]}'), 1::bigint, 'A single round may enclose the park') from origin;
 select is(pg_temp.rounds(pg_temp.square(at, 135), '{"roundSeconds":[60,60]}'), 2::bigint,
   'Only the first circle encloses the park') from origin;
-select is(pg_temp.rounds(pg_temp.park(at, -5000, -900, 9000, -2000, 9000, 9000, -7000, 1500), '{"startRadiusM":3000}'),
+select is(pg_temp.rounds(pg_temp.park(at, -5000, -900, 7000, -2000, 7000, 7000, -7000, 1500), '{"startRadiusM":3000}'),
   5::bigint, 'Clip a 3 km circle') from origin;
+select is(pg_temp.rounds(pg_temp.square(at, 7050)), 5::bigint, 'Corners just inside 10 km') from origin;
 
 -- Rejected shapes
 select is(pg_temp.rounds(shape, patch::jsonb), 0::bigint, 'Reject ' || label) from origin
@@ -85,7 +86,7 @@ cross join lateral (values
     'an intersection in two pieces'),
   (pg_temp.park(at, -60, -60, 190, -60, 190, 160, 0, 160, 0, 120, 160, 120, 160, 60, -60, 60), '{"startRadiusM":300,"shrinkPct":30,"roundSeconds":[60,60,60]}',
     'pieces that separate in a later round'),
-  (pg_temp.square(at, 90000), '{}', 'corners beyond the local projection'),
+  (pg_temp.square(at, 7100), '{}', 'corners just beyond 10 km'),
   ('{"type":"Polygon","coordinates":[[[-90,-80],[90,-80],[90,80],[-90,80],[-90,-80]]]}', '{}', 'half the planet'))
   as t(shape, patch, label);
 select is(pg_temp.rounds(pg_temp.park(at, -60, -60, 190, -60, 190, 160, 0, 160, 0, 120, 160, 120, 160, 60, -60, 60),

@@ -255,8 +255,10 @@ return gis.st_setsrid(gis.st_transform(p_shape,
   '+proj=longlat +datum=WGS84 +no_defs'), 4326);
 
 -- The usable outline in metres. Null without an outline, or when it is not a
--- simple ring around the centre. Edges further than 100 km from the centre
--- would no longer match the line a map draws, so refuse them.
+-- simple ring around the centre. A long edge bends away from the straight line
+-- a map draws, so corners must lie within 10 km of the centre. The widest gap
+-- is then about 8 m at 45 degrees of latitude and 22 m at 70. At 100 km it
+-- would pass 700 m.
 create function game.local_outline(p_settings jsonb) returns gis.geometry
 language plpgsql stable set search_path = '' as $$
 declare
@@ -271,7 +273,7 @@ begin
       case when abs((point ->> 1)::float8) = 90 then 0 else mod((point ->> 0)::numeric + 180, 360) end
     having count(*) > 1) then return null; end if;
   park := game.to_local(gis.st_geomfromgeojson(outline), p_settings -> 'center');
-  if gis.st_maxdistance(park, origin) <= 100000
+  if gis.st_maxdistance(park, origin) <= 10000
     and (gis.st_isvaliddetail(park)).valid and gis.st_contains(park, origin) then return park; end if;
   return null;
 end $$;
