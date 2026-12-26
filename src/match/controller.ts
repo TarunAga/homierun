@@ -1,0 +1,373 @@
+import type { Availability, Fix, GamePorts, RpcResponse, Snapshot, WakeLock } from '../contracts'
+import type { WatchOptions } from '../transport'
+import { trackingHealth, type TrackingHealth } from '../location/status'
+import { createWakeLockController, type WakeLockStatus } from '../location/wakeLock'
+import { createCues, type CueKind, type CueOutput } from './cues'
+import { announcement, edgeInfo, isEligible, isLive, isSealed, phaseKey, secondsLeft } from './view'
+
+export type MatchPorts = Omit<GamePorts, 'wakeLock'> & { wakeLock: WakeLock | null }
+export type WatchLobby = (options: WatchOptions) => {
+  stop(): void
+  refresh(): unknown
+  offerFix(fix: Fix): void
+  discardFixes(): void
+}
+export type MatchStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+type Visibility = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>
+type Permission = Awaited<ReturnType<MatchPorts['location']['permission']>>
+
+export interface MatchState {
+  snapshot: Snapshot | null
+  connection: 'connecting' | 'ok' | 'lost' | 'gone'
+  /** Null means the countdown needs a fresh server reply: show "Syncing". */
+  secondsLeft: number | null
+  health: TrackingHealth
+  position: Pick<Fix, 'lat' | 'lng' | 'accuracyM'> | null
+  serverTracking: 'good' | 'weak' | 'stale' | 'off' | null
+  permission: Permission | null
+  /** Location consent is missing, so the player has to tap to share. */
+  needsConsent: boolean
+  /** The player used Stop sharing. 'unconfirmed' means the server has not acknowledged it. */
+  stopped: 'no' | 'sending' | 'confirmed' | 'unconfirmed'
+  pocket: boolean
+  wake: WakeLockStatus
+  sound: 'off' | 'on' | 'blocked'
+  vibration: boolean
+  announcement: string
+}
+
+interface Options {
+  lobbyId: string
+  ports: MatchPorts
+  watchLobby: WatchLobby
+  cueOutput: CueOutput
+  storage?: MatchStorage | null
+  visibility?: Visibility
+  createId?: () => string
+}
+
+const stopKey = (lobbyId: string) => `homierun:stopped:${lobbyId}`
+
+/** Owns the sync loop, the location watch, the wake lock and cues for one mounted match screen. */
+export function createMatchController({
+  lobbyId, ports, watchLobby, cueOutput, storage = null,
+  visibility = globalThis.document, createId = () => crypto.randomUUID(),
+}: Options) {
+  function read() {
+    try { return storage?.getItem(stopKey(lobbyId)) === '1' } catch { return false }
+  }
+  function remember(stopped: boolean) {
+    try {
+      if (stopped) storage?.setItem(stopKey(lobbyId), '1')
+      else storage?.removeItem(stopKey(lobbyId))
+    } catch { /* private mode: the choice still holds for this screen */ }
+  }
+
+  let state: MatchState = {
+    snapshot: null, connection: 'connecting', secondsLeft: null, health: 'off', position: null,
+    serverTracking: null, permission: null, needsConsent: false, stopped: read() ? 'unconfirmed' : 'no',
+    pocket: false, wake: 'off', sound: 'off', vibration: false, announcement: '',
+  }
+  const listeners = new Set<() => void>()
+  let watch: ReturnType<WatchLobby> | undefined
+  let wake: ReturnType<typeof createWakeLockController> | undefined
+  let timer: ReturnType<typeof setInterval> | undefined
+  let destroyed = false
+  let visible = visibility.visibilityState === 'visible'
+  // True from mount or hiding until a verified reply arrives.
+  let stale = true
+  let consented = false
+  let asking = false
+  let watching = false
+  let fix: Fix | null = null
+  let availability: Availability | null = null
+  let stopRequest: string | null = state.stopped === 'no' ? null : createId()
+  let stopInFlight = false
+  let resumed = false
+  let lastKey: string | null = null
+  const cues = createCues(cueOutput, ports.nowMs)
+
+  function update(patch: Partial<MatchState>) {
+    if (destroyed) return
+    const changed = (Object.keys(patch) as (keyof MatchState)[]).some(key => {
+      const next = patch[key]
+      return key === 'position'
+        ? JSON.stringify(next) !== JSON.stringify(state.position)
+        : next !== state[key]
+    })
+    if (!changed) return
+    state = { ...state, ...patch }
+    listeners.forEach(listener => listener())
+  }
+
+  function participating() {
+    const { snapshot } = state
+    return isLive(snapshot) && isEligible(snapshot) && state.stopped === 'no' && state.connection !== 'gone'
+  }
+
+  function cue(kind: CueKind) {
+    const played = cues.emit(kind)
+    if (played === 'blocked') update({ sound: 'blocked' })
+    else if (played && state.sound === 'blocked') update({ sound: 'on' })
+  }
+
+  /** No further cues. One that is already playing may finish. */
+  function mute() {
+    cues.set({ sound: false, vibration: false })
+    update({ sound: 'off', vibration: false })
+  }
+
+  /** Cuts off cues at once. */
+  function silence() {
+    cues.stop()
+    update({ sound: 'off', vibration: false })
+  }
+
+  function stopWatching() {
+    if (!watching) return
+    watching = false
+    ports.location.stop()
+    fix = null
+    availability = null
+  }
+
+  function startWatching() {
+    if (watching) return
+    watching = true
+    availability = null
+    ports.location.start(reading => {
+      if (!watching || destroyed) return
+      fix = reading
+      availability = 'available'
+      watch?.offerFix(reading)
+      tick()
+    }, next => {
+      if (!watching || destroyed) return
+      availability = next
+      if (next === 'denied') {
+        // The provider has already stopped itself.
+        watching = false
+        consented = false
+        fix = null
+        update({ permission: 'denied', needsConsent: true })
+      }
+      tick()
+    })
+  }
+
+  function askPermission() {
+    if (asking || consented) return
+    asking = true
+    void ports.location.permission().catch((): Permission => 'prompt').then(permission => {
+      asking = false
+      if (destroyed || consented) return
+      if (permission === 'granted') consented = true
+      update({ permission, needsConsent: !consented })
+      reconcile()
+    })
+  }
+
+  /** Brings the location watch and wake lock in line with the current state. */
+  function reconcile() {
+    if (destroyed) return
+    const allowed = participating()
+    if (allowed && !consented && !state.needsConsent) askPermission()
+    if (allowed && consented && visible && !stale) startWatching()
+    else if (!allowed || !visible) stopWatching()
+    if (state.pocket && !allowed && state.snapshot) update({ pocket: false })
+    wake?.setWanted(state.pocket)
+    tick()
+  }
+
+  function tick() {
+    const { snapshot } = state
+    const live = isLive(snapshot)
+    const catchM = live ? snapshot.settings.catchM : 25
+    const health = trackingHealth({
+      active: live && isEligible(snapshot) && state.stopped === 'no' && (consented || availability === 'denied'),
+      paused: !visible || stale,
+      availability, fix, nowMs: Date.now(), catchM,
+    })
+    const position = fix && (health === 'ready' || health === 'weak')
+      ? { lat: fix.lat, lng: fix.lng, accuracyM: fix.accuracyM } : null
+    update({
+      health, position,
+      secondsLeft: stale || !live ? null : secondsLeft(snapshot.deadline, ports.nowMs()),
+    })
+    if (!participating() || !visible || stale || !isLive(state.snapshot)) return
+    if (health === 'weak' || health === 'stale' || health === 'timeout' || health === 'unavailable') cue('weak')
+    const edge = edgeInfo({
+      center: state.snapshot.settings.center, current: state.snapshot.currentZone,
+      next: state.snapshot.nextZone, position: state.position,
+    }).state
+    if (edge === 'near' || edge === 'uncertain' || edge === 'outside') cue('boundary')
+  }
+
+  function accept(snapshot: Snapshot) {
+    const previous = state.snapshot
+    const key = phaseKey(snapshot)
+    const changed = key !== lastKey
+    lastKey = key
+    update({ snapshot, ...(changed ? { announcement: announcement(snapshot) } : {}) })
+    if (changed && previous) {
+      // Cue choice depends on phases only, which every player shares.
+      if (!isLive(snapshot)) {
+        if (snapshot.phase !== 'waiting') cue('end')
+      } else cue(isSealed(previous) && !isSealed(snapshot) ? 'reveal' : 'transition')
+    }
+    if (!isLive(snapshot) || !isEligible(snapshot)) {
+      if (snapshot.phase !== 'waiting') mute()
+    }
+  }
+
+  function onReply(reply: RpcResponse) {
+    if (destroyed) return
+    if (!reply.ok) {
+      if (reply.code === 'NOT_MEMBER' || reply.code === 'FORBIDDEN') void recover()
+      else if (reply.code !== 'PHASE_CHANGED' && reply.code !== 'STALE_VERSION') {
+        update({ connection: 'lost' })
+      }
+      return
+    }
+    update({ connection: 'ok', serverTracking: reply.tracking })
+    if (reply.snapshot) accept(reply.snapshot)
+    else if (!state.snapshot) return
+    if (stale && visible) {
+      stale = false
+      if (resumed) wake?.confirmResume()
+      resumed = false
+    }
+    reconcile()
+    if (state.stopped === 'unconfirmed') void sendStop()
+  }
+
+  // Every transport failure is shown the same way; the sync loop retries on its own.
+  function onError() {
+    update({ connection: 'lost' })
+    tick()
+  }
+
+  // The sync loop ends when membership is gone. Finished results may still be readable.
+  async function recover() {
+    stale = true
+    update({ connection: 'gone' })
+    silence()
+    reconcile()
+    try {
+      const reply = await ports.transport.call('resume_v1', { input: { lobbyId, requestId: createId() } })
+      if (destroyed || !reply.ok || !reply.snapshot || isLive(reply.snapshot)) return
+      update({ connection: 'ok' })
+      accept(reply.snapshot)
+      reconcile()
+    } catch { /* keep the unavailable message */ }
+  }
+
+  async function sendStop() {
+    if (destroyed || stopInFlight || !stopRequest) return
+    const requestId = stopRequest
+    stopInFlight = true
+    update({ stopped: 'sending' })
+    let confirmed = false
+    try {
+      const reply = await ports.transport.call('stop_tracking_v1', { input: { lobbyId, requestId } })
+      confirmed = reply.ok || reply.code === 'NOT_MEMBER'
+    } catch { /* retried after the next successful sync */ }
+    stopInFlight = false
+    // The player may have chosen to share again while this was in flight.
+    if (stopRequest === requestId) update({ stopped: confirmed ? 'confirmed' : 'unconfirmed' })
+  }
+
+  function onVisibility() {
+    const next = visibility.visibilityState === 'visible'
+    if (next === visible) return
+    visible = next
+    stale = true
+    if (next) resumed = true
+    else {
+      cueOutput.vibrate([0])
+      stopWatching()
+    }
+    tick()
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    start() {
+      wake = createWakeLockController(ports.wakeLock, { visibility, waitForResume: true })
+      wake.subscribe(value => update({ wake: value }))
+      visibility.addEventListener('visibilitychange', onVisibility)
+      watch = watchLobby({ lobbyId, onReply, onError })
+      timer = setInterval(tick, 250)
+    },
+    destroy() {
+      if (destroyed) return
+      stopWatching()
+      destroyed = true
+      clearInterval(timer)
+      visibility.removeEventListener('visibilitychange', onVisibility)
+      watch?.stop()
+      wake?.destroy()
+      cues.stop()
+      listeners.clear()
+    },
+    /** Explicit consent, including sharing again after Stop sharing. Call from a tap. */
+    shareLocation() {
+      consented = true
+      stopRequest = null
+      remember(false)
+      update({ stopped: 'no', needsConsent: false, permission: null })
+      // A denied watch has to be started again from scratch.
+      stopWatching()
+      reconcile()
+    },
+    stopSharing() {
+      stopRequest = createId()
+      consented = false
+      remember(true)
+      stopWatching()
+      watch?.discardFixes()
+      update({ stopped: 'unconfirmed', pocket: false, needsConsent: false, position: null })
+      silence()
+      reconcile()
+      void sendStop()
+    },
+    /** Call from a tap so the browser accepts the wake-lock request. */
+    enterPocket() {
+      if (!participating()) return
+      update({ pocket: true })
+      wake?.setWanted(true)
+    },
+    exitPocket() {
+      update({ pocket: false })
+      wake?.setWanted(false)
+    },
+    retryWakeLock() { wake?.retry() },
+    retryConnection() { void watch?.refresh() },
+    async setSound(on: boolean) {
+      if (!on) {
+        cues.set({ sound: false })
+        cueOutput.disableSound()
+        update({ sound: 'off' })
+        return
+      }
+      cues.set({ sound: true })
+      const playing = await cueOutput.enableSound()
+      if (destroyed) return
+      if (playing) cueOutput.beep(1)
+      update({ sound: playing ? 'on' : 'blocked' })
+    },
+    setVibration(on: boolean) {
+      const enabled = on && cueOutput.vibrationSupported
+      cues.set({ vibration: enabled })
+      // The confirming pulse runs inside the tap, which the browser requires.
+      cueOutput.vibrate(enabled ? [100] : [0])
+      update({ vibration: enabled })
+    },
+  }
+}
+
+export type MatchController = ReturnType<typeof createMatchController>
