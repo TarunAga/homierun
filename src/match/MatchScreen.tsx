@@ -7,8 +7,8 @@ import {
 } from './controller'
 import { createBrowserCueOutput, type CueOutput } from './cues'
 import {
-  awayText, edgeDistanceText, edgeInfo, edgeWarnings, formatRadius, formatSeconds, isLive,
-  phaseTitle, timerLabel, viewKind, type LiveSnapshot,
+  awayText, edgeDistanceText, edgeInfo, edgeWarnings, formatRadius, formatSeconds, isLive, isSealed,
+  outcomeText, phaseTitle, roundNumber, timerLabel, viewKind, type LiveSnapshot,
 } from './view'
 import './match.css'
 
@@ -30,19 +30,42 @@ function sessionStore(): MatchStorage | null {
   try { return window.sessionStorage } catch { return null }
 }
 
+function outcomeOf(member: object) {
+  return 'outcome' in member ? member.outcome as keyof typeof outcomeText | null : null
+}
+
 function Roster({ snapshot }: { snapshot: Exclude<MatchState['snapshot'], null> }) {
   return <section aria-labelledby="match-roster">
     <h2 id="match-roster">Players ({snapshot.roster.length})</h2>
     <ul className="match__roster">
       {snapshot.roster.map(member => {
+        // Read role and outcome only where the server publishes them.
+        const revealed = !isSealed(snapshot) && snapshot.phase !== 'cancelled' && snapshot.phase !== 'waiting'
+        const role = revealed && 'role' in member ? member.role as 'tagger' | 'hider' : null
+        const outcome = revealed ? outcomeOf(member) : null
         return <li key={member.seatId}>
           <span className="match__name">
             <bdi>{member.name}</bdi>
             {member.seatId === snapshot.selfSeatId && <span className="match__tag">You</span>}
           </span>
+          {role && <span className="match__role">
+            {role === 'tagger' ? 'Tagger' : 'Hider'}
+            {outcome ? ` · ${outcomeText[outcome]}` : role === 'hider' ? ' · Still in' : ''}
+          </span>}
         </li>
       })}
     </ul>
+  </section>
+}
+
+function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
+  const taggers = snapshot.roster.filter(member => 'role' in member && member.role === 'tagger')
+  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
+  if (!self || !('role' in self)) return null
+  return <section className="match__card" aria-labelledby="match-reveal">
+    <h2 id="match-reveal">{self.role === 'tagger' ? 'You are a tagger' : 'You are a hider'}</h2>
+    <p>{taggers.length === 1 ? 'Tagger' : 'Taggers'}: {taggers.map((member, index) =>
+      <span key={member.seatId}>{index > 0 && ', '}<bdi className="match__name">{member.name}</bdi></span>)}</p>
   </section>
 }
 
@@ -91,10 +114,17 @@ function Live({ state, snapshot, controller, ports }: {
     next: snapshot.nextZone, position: state.position,
   })
   const urgent = edge.state === 'outside' || edge.state === 'uncertain' || edge.state === 'near'
+  const self = snapshot.roster.find(member => member.seatId === snapshot.selfSeatId)
+  const outcome = spectator && self ? outcomeOf(self) : null
+
   return <>
     <main className="match">
-      <p className="match__eyebrow">HomieRun</p>
+      <p className="match__eyebrow">{spectator ? 'Spectating' : 'HomieRun'}</p>
       <h1>{phaseTitle(snapshot)}</h1>
+      {spectator && <p className="match__card">
+        You are out{outcome ? `: ${outcomeText[outcome].toLowerCase()}` : ''}. Location sharing has stopped.
+        You can keep watching.
+      </p>}
       <div className="match__timer">
         <span id="match-timer-label">{timerLabel(snapshot)}</span>
         <strong role="timer" aria-live="off" aria-labelledby="match-timer-label">
@@ -108,6 +138,8 @@ function Live({ state, snapshot, controller, ports }: {
 
       {state.awaySeconds !== null && !spectator
         && <p className="match__warning match__warning--urgent" role="status">{awayText(state.awaySeconds)}</p>}
+
+      {snapshot.phase === 'intermission' && roundNumber(snapshot) === 2 && <Reveal snapshot={snapshot} />}
 
       {sharing && <section className="match__status" aria-label="Your position">
         <p className="match__distance">
