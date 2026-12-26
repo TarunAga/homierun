@@ -131,6 +131,8 @@ export async function main(args: readonly string[]): Promise<number> {
     },
     simulatedNetworkDelayMs: networkDelayMs,
     stages: [] as object[],
+    /** Replaced once a minute, so that a killed run still leaves its numbers. */
+    unfinishedStage: null as object | null,
     checks: [] as Check[],
     problems: [] as string[],
     cleanup: 'not run' as string,
@@ -273,10 +275,15 @@ export async function main(args: readonly string[]): Promise<number> {
     const healthBefore = await db?.health()
     const since = Date.now() / 1000
     const alerts = new Set<string>()
-    const watchHealth = db && setInterval(() => {
-      db.health().then(health => { for (const alert of health.alerts) alerts.add(alert) }, () => problem('Health was not readable'))
+    const watch = setInterval(() => {
+      db?.health().then(health => { for (const alert of health.alerts) alerts.add(alert) }, () => problem('Health was not readable'))
+      report.unfinishedStage = { name: stage.name, gamesFinished: results.length, ...summarize({
+        requests, propagation: results.flatMap(({ propagation }) => propagation),
+        // Lock waits are evaluated only at the end of a stage.
+        waits: [], lockSampleMs: null, minutes: elapsed(), matches: results.length,
+      }) }
       save()
-    }, 30_000)
+    }, 60_000)
     const own = process.cpuUsage()
     meter()
 
@@ -353,7 +360,8 @@ export async function main(args: readonly string[]): Promise<number> {
     const minutes = (performance.now() - started) / 60_000
     const cpu = process.cpuUsage(own)
     const busy = meter()
-    if (watchHealth) clearInterval(watchHealth)
+    clearInterval(watch)
+    report.unfinishedStage = null
     const sampled = db?.drain()
     const health = await db?.health()
     for (const alert of health?.alerts ?? []) alerts.add(alert)
