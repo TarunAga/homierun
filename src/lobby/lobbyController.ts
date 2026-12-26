@@ -45,6 +45,8 @@ export function createLobbyController({
   const listeners = new Set<() => void>()
   let watch: LobbyWatch | undefined
   let leaving = false
+  /** Membership ended while a leave or cancel was still in flight. */
+  let lost = false
   let moved = false
   let readying: AbortController | undefined
   let state: LobbyState = {
@@ -90,7 +92,8 @@ export function createLobbyController({
       if (state.connection !== 'online') set({ connection: 'online', notice: '' })
       if (reply.snapshot) apply(reply.snapshot)
     } else if (reply.code === 'NOT_MEMBER' || reply.code === 'FORBIDDEN') {
-      if (!leaving) end('not-member')
+      if (leaving) lost = true
+      else end('not-member')
     } else if (reply.code !== 'STALE_VERSION' && reply.code !== 'PHASE_CHANGED') {
       // The watch refetches stale state by itself and honors retryAfterMs.
       set({ notice: errorText(reply.code, 'lobby', reply.retryAfterMs) })
@@ -248,6 +251,7 @@ export function createLobbyController({
       leaving = false
       const accepted = settle(outcome, 'lobby')
       if (accepted && !state.ended) end('cancelled')
+      else if (lost && !state.ended) end('not-member')
       return accepted
     }),
     leave: () => command('leave', async () => {
@@ -258,6 +262,7 @@ export function createLobbyController({
       leaving = false
       const accepted = settle(outcome, 'lobby')
       if (accepted) end('left')
+      else if (lost) end('not-member')
       return accepted
     }),
     start: () => command('start', async () => {

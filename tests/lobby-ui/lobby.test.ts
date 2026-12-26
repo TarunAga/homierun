@@ -270,3 +270,19 @@ describe('held invite rotation', () => {
     expect(rotations[1]!.inviteToken).not.toBe(rotations[0]!.inviteToken)
   })
 })
+
+describe('failed leave or cancel after losing membership', () => {
+  it.each(['leave', 'cancel'] as const)('ends the lobby when %s fails after NOT_MEMBER', async action => {
+    const { server, controller, state } = await setup(createFakeServer(waitingLobby(
+      action === 'cancel' ? { selfSeatId: leader } : {})))
+    const release = server.hold('manage_lobby_v1')
+    server.fail('manage_lobby_v1', 'NETWORK')
+    const done = controller[action]()
+    server.member = false
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(state().ended).toBeNull()
+    release()
+    expect(await done).toBe(false)
+    expect(state().ended).toBe('not-member')
+  })
+})
