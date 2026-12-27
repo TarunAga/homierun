@@ -27,3 +27,24 @@ W00 makes these wire choices for review before downstream work begins.
 2. Coordinate revisions to shared files with the integration owner. Keep W00’s interfaces usable by consumers working against fixtures. A proposed payload in an issue is provisional.
 3. Include the schema, fixture, version, affected tests and migration implications in the change. For a breaking change, describe how active clients can finish under the old version. Follow the [deployment sequence](plan.md#environments-and-delivery).
 4. Link the merged commit in the consumer issues. Each affected owner verifies against the merged artifact and reports the result using the [blocker workflow](COMMUNICATION.md#resolve-a-blocker).
+
+## Wave 1 database boundary
+
+**Proposed for review** · W05 and W06 are built in parallel and call each other. These private `game` signatures let each branch proceed. All run as `homierun_engine` with an empty search path. None is executable by `authenticated`. Callers hold the lobby row lock and pass the post-lock time as `p_now`. Cross-packet calls live in PL/pgSQL bodies, which bind at run time, so each migration also applies alone. A test may stub a missing counterpart inside its rolled-back transaction.
+
+| Owner | Signature | Agreement |
+| --- | --- | --- |
+| W05 | `game.failure(p_code text, p_retry_after_ms integer default null) → jsonb` | Structured error envelope. Omit `retryAfterMs` when null. |
+| W05 | `game.normalize_settings(p_settings jsonb) → jsonb` | Canonical settings with every default filled, including one null or integer per break. Null when a field or schedule rule fails. |
+| W05 | `game.zone_schedule(p_settings jsonb) → table(round_index integer, radius_m numeric, clipped_zone gis.geometry, min_break_seconds integer, break_seconds integer, starts_offset_s integer, ends_offset_s integer)` | The only radius, break and geometry calculation, used by preview and start. Offsets count from the start anchor and include dispersal. A null `clipped_zone` means a plain circle. No rows when geometry is invalid. |
+| W05 | `game.ready_to_start(p_lobby_id uuid, p_now timestamptz) → boolean` | Roster size, tagger count, readiness under the current settings version and preflight receipts at most 10 s old. |
+| W05 | `game.find_lobby(p_lobby_id uuid default null) → table(lobby_id uuid, seat_id uuid)` | Membership lookup for the caller's `resume`. No rows when unauthorized or expired. |
+| W06 | `game.wire_time(p_at timestamptz) → text` | RFC 3339 UTC with exactly three fractional digits. |
+| W06 | `game.snapshot(p_lobby_id uuid, p_seat_id uuid) → jsonb` | The only snapshot builder, for every phase including `waiting`. |
+| W06 | `game.reply(p_lobby_id uuid, p_seat_id uuid, p_now timestamptz, p_tracking text default null, p_known_revision bigint default null) → jsonb` | Success envelope. `snapshot` is null only when the known revision is current. |
+| W06 | `game.advance(p_lobby_id uuid, p_now timestamptz) → boolean` | Apply every elapsed boundary in order. True if anything changed. No effect on a waiting or terminal lobby. |
+| W06 | `game.settle(p_lobby_id uuid, p_now timestamptz) → boolean` | Finish early after the reveal when no hider remains. W09 calls it after recording outcomes. |
+| W06 | `game.cancel(p_lobby_id uuid, p_now timestamptz, p_reason text) → void` | Terminal cancellation and purge, from waiting or live play. |
+| W06 | `game.close_coverage(p_match_id uuid, p_round_index integer, p_ended_at timestamptz) → void` | Finalize gap flags for a round, including rounds with no fixes. W09 maintains the counters it reads. |
+
+W05 exposes `create_lobby_v1`, `join_lobby_v1`, `preview_zones_v1`, `manage_lobby_v1` and `set_ready_v1`. W06 exposes `start_match_v1`. W09 exposes `sync_v1`, `resume_v1` and `stop_tracking_v1`. The code that mutates public state increments `lobbies.revision` once per transaction before calling `reply`.
