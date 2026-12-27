@@ -1,0 +1,85 @@
+.match { max-width: 560px; padding: 1rem 0 0 }
+.match h1 { font-size: clamp(2rem, 9vw, 3rem); margin: .25rem 0 1rem; overflow-wrap: anywhere }
+.match h1:focus, .match__card:focus { outline: none }
+.match h2 { font-size: 1.15rem; margin: 0 0 .5rem }
+.match p { margin: .4rem 0; max-width: none }
+.match section { margin: 1rem 0 }
+.match__eyebrow { color: var(--lime); font-size: .8rem; letter-spacing: .1em; text-transform: uppercase }
+.match button, .pocket button { flex: none; min-height: 48px; padding: .65rem 1rem; touch-action: manipulation }
+.match button:focus-visible, .pocket button:focus-visible, .pocket h1:focus-visible {
+  outline: 3px solid #fff; outline-offset: 3px;
+}
+.match button:disabled { opacity: .55; cursor: default }
+.match .maplibregl-ctrl button { min-height: 0; padding: 0 }
+.match .match__primary { width: 100%; background: var(--lime); color: #102922; border-color: var(--lime) }
+.match__card { border: 1px solid var(--line); border-radius: 14px; padding: .9rem 1rem; margin: 1rem 0 }
+.match__timer { text-align: center; border-block: 1px solid var(--line); padding: .75rem 0 }
+.match__timer span { display: block; color: var(--muted); font-size: .8rem; letter-spacing: .1em; text-transform: uppercase }
+.match__timer strong {
+  display: block; font-size: clamp(3.75rem, 20vw, 6.5rem); line-height: 1.05; font-variant-numeric: tabular-nums;
+}
+.match__distance { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 1rem }
+.match__distance strong { font-size: 2rem; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums }
+.match__warning { font-weight: 700 }
+.match__warning--urgent { border: 3px solid #ffd45c; border-radius: 10px; padding: .6rem .75rem; color: #ffe49a }
+.match__zones { list-style: none; padding: 0; margin: .5rem 0 }
+/* The list doubles as the map key: solid current zone, dashed next zone. */
+.match__zones li::before {
+  content: ''; display: inline-block; width: 1.3rem; margin-right: .5rem;
+  vertical-align: middle; border-top: 3px solid #53bd3b;
+}
+.match__zones li + li::before { border-top: 3px dashed #fff }
+/* This screen shows its own zones and distance, so hide the map adapter's copies. */
+.match__map .homierun-map__key, .match__map .homierun-map__key + p { display: none }
+.match__alerts { border: 1px solid var(--line); border-radius: 14px; padding: .5rem 1rem .9rem; margin: 1rem 0 }
+.match__alerts p { color: var(--muted); font-size: .9rem }
+.match__actions { display: flex; flex-wrap: wrap; gap: .5rem }
+.match__roster { list-style: none; padding: 0; margin: 0 }
+.match__roster li {
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem;
+  padding: .6rem 0; border-bottom: 1px solid var(--line);
+}
+.match__name { overflow-wrap: anywhere; min-width: 0 }
+.match__tag { margin-left: .5rem; font-size: .75rem; border: 1px solid var(--lime); border-radius: 6px; padding: 0 .35rem }
+.match__role { color: var(--muted) }
+.match__bar {
+  position: sticky; bottom: 0; background: #102922; border-top: 1px solid var(--line);
+  padding: .75rem 0 calc(.75rem + env(safe-area-inset-bottom));
+}
+.match .match__stop { width: 100%; border: 2px solid #ff9d8f; color: #ffc4bb }
+.match__sr, .match__skip:not(:focus) {
+  position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; margin: 0; padding: 0; border: 0;
+}
+.pocket {
+  position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; gap: .75rem;
+  overflow-y: auto; background: #050706; color: #c9d6cf; text-align: center;
+  padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1rem + env(safe-area-inset-bottom));
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overscroll-behavior: contain;
+}
+.pocket > * { width: 100%; max-width: 480px; margin-inline: auto }
+.pocket p { margin: .3rem auto }
+.pocket h1 { font-size: 1rem; letter-spacing: .15em; text-transform: uppercase; margin: 0 }
+/* Stays in reach when a short landscape screen has to scroll. */
+.pocket .pocket__stop {
+  position: sticky; top: 0; z-index: 1; width: auto; margin: 0 0 0 auto;
+  border-color: #a9685f; color: #ffb8ad; background: #050706;
+}
+.pocket__body { margin-block: auto !important }
+.pocket__label, .pocket__note { color: #8fa39a; font-size: .85rem }
+.pocket__time { font-size: clamp(3.5rem, 19vw, 6rem); line-height: 1.1; font-weight: 700; font-variant-numeric: tabular-nums }
+.pocket .pocket__hold {
+  position: relative; overflow: hidden; flex-shrink: 0; min-height: 88px; touch-action: none;
+  border: 2px solid #6f8d81; background: #0d1411; color: #eef6f1;
+}
+.pocket__progress {
+  position: absolute; inset: 0; background: #2f5c3f; transform-origin: left; pointer-events: none;
+}
+.pocket__hold-label, .pocket__hold small { position: relative; display: block; pointer-events: none }
+/* Leave a column free so the pinned Stop sharing button never covers a warning. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .pocket .pocket__body { max-width: min(480px, calc(100% - 10rem)); margin-inline: 0 auto }
+}
+@media (prefers-reduced-motion: reduce) {
+  .match *, .pocket * { transition: none !important; animation: none !important; scroll-behavior: auto !important }
+}
