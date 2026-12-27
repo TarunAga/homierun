@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import './style.css'
 
 export function Screen({ title, children }: { title: string, children: ReactNode }) {
@@ -58,6 +58,23 @@ export function useMounted() {
     return () => { mounted.current = false }
   }, [])
   return mounted
+}
+
+/**
+ * For a button that is disabled while its own request runs, which drops focus to the page. Gives focus back
+ * once the button is enabled again, unless the player has moved on.
+ */
+export function useFocusReturn(disabled: boolean) {
+  const button = useRef<HTMLButtonElement>(null)
+  const lost = useRef(false)
+  useLayoutEffect(() => {
+    if (disabled) lost.current = document.activeElement === button.current
+    else if (lost.current) {
+      lost.current = false
+      if (!document.activeElement || document.activeElement === document.body) button.current?.focus()
+    }
+  }, [disabled])
+  return button
 }
 
 /** Honors retryAfterMs: `waiting` stays true until the server's delay has passed. */

@@ -7,7 +7,7 @@ function duration(seconds: number) {
   return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
 }
 
-export function Preview() {
+export default function Preview() {
   const [index, selectRound] = useState(0)
   const round = rounds[index]!
   const next = rounds[index + 1]

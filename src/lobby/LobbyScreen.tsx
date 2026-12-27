@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { GamePorts } from '../contracts'
+import { isStopRemembered, rememberStop } from '../location/consent'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import type { Navigate } from './entry'
 import { InvitePanel } from './InvitePanel'
@@ -34,6 +35,8 @@ function Lobby({ ports, lobbyId, navigate, watchLobby, origin = window.location.
   const controller = useMemo(() => createLobbyController({
     lobbyId, transport: ports.transport, watchLobby, invites: createInviteStore(),
     navigate: (path, options) => go.navigate(path, options),
+    rememberStop: stopped => rememberStop(lobbyId, stopped),
+    isStopped: () => isStopRemembered(lobbyId),
   }), [lobbyId, ports.transport, watchLobby, go])
   useEffect(() => {
     controller.connect()
@@ -41,13 +44,14 @@ function Lobby({ ports, lobbyId, navigate, watchLobby, origin = window.location.
   }, [controller])
   const state = useSyncExternalStore(controller.subscribe, controller.getState)
   const location = useLocationSession(ports.location, controller.offerFix)
-  const ended = state.ended !== null
+  const over = state.ended !== null || state.stopped
   const { stop } = location
-  useEffect(() => { if (ended) stop() }, [ended, stop])
+  // Also when another tab stops sharing. Only a tap turns GPS on again.
+  useEffect(() => { if (over) stop() }, [over, stop])
 
   const home = <button type="button" className="lobby-primary" onClick={() => navigate('/')}>Back to home</button>
   if (state.ended === 'cancelled') return <Screen title="Lobby cancelled">
-    <p role="status">The leader closed this lobby. No game was played.</p>{home}</Screen>
+    <p role="status">The leader closed this lobby, or it expired. No result was recorded.</p>{home}</Screen>
   if (state.ended === 'left') return <Screen title="You left the lobby">
     <p role="status">Your location is no longer shared with it.</p>{home}</Screen>
   if (state.ended === 'not-member') return <Screen title="Lobby unavailable">
@@ -160,7 +164,10 @@ function Room({ ports, origin, state, snapshot, controller, location }: RoomProp
         ? <>
           {self.ready && <p>Turn location back on to stay ready. Starting needs a fresh reading.</p>}
           {health === 'denied' && <TrackingStatus health="denied" />}
-          <LocationPermission permission={location.permission} onEnable={location.enable} />
+          <LocationPermission permission={location.permission} onEnable={() => {
+            controller.shareAgain()
+            location.enable()
+          }} />
         </>
         : <TrackingStatus health={health} />}
       {location.active && !self.ready && hint && <p className="lobby-note">{hint}</p>}

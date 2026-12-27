@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { MapView } from '../contracts'
+import { deviceStore } from '../deviceStore'
 import { LocationPermission, TrackingStatus } from '../location/status'
 import {
   createMatchController, type MatchController, type MatchPorts, type MatchState, type MatchStorage,
@@ -21,14 +22,12 @@ export interface MatchScreenProps {
   onHome: () => void
   /** The route points at a lobby that has not started. */
   onWaiting?: (lobbyId: string) => void
+  /** The match is being played. */
+  onLive?: (lobbyId: string) => void
   /** The match finished or was cancelled. This screen also renders that result itself. */
   onEnded?: (lobbyId: string) => void
   cueOutput?: CueOutput
   storage?: MatchStorage | null
-}
-
-function deviceStore(): MatchStorage | null {
-  try { return window.localStorage } catch { return null }
 }
 
 function Roster({ snapshot }: { snapshot: Exclude<MatchState['snapshot'], null> }) {
@@ -65,6 +64,10 @@ function Reveal({ snapshot }: { snapshot: LiveSnapshot }) {
       <span key={member.seatId}>{index > 0 && ', '}<bdi className="match__name">{member.name}</bdi></span>)}</p>
   </section>
 }
+
+const lostText = (state: MatchState) => state.sessionLost
+  ? 'Couldn’t restore your guest session. Retrying… A seat belongs to the browser that joined, so open the game there.'
+  : 'Can’t reach the game server. Reconnecting…'
 
 /** Takes focus when it replaces a live screen whose controls are gone. */
 function FocusedHeading({ children }: { children: ReactNode }) {
@@ -190,7 +193,7 @@ function Live({ state, snapshot, controller, ports, output }: {
         </strong>
       </div>
       {state.connection === 'lost' && <div className="match__card" role="status">
-        <p>Can’t reach the game server. Reconnecting…</p>
+        <p>{lostText(state)}</p>
         <button type="button" onClick={controller.retryConnection}>Retry now</button>
       </div>}
 
@@ -264,12 +267,12 @@ export function MatchScreen(props: MatchScreenProps) {
 const idle = () => () => {}
 
 function Connected({
-  lobbyId, ports, watchLobby, onHome, onWaiting, onEnded, cueOutput, storage,
+  lobbyId, ports, watchLobby, onHome, onWaiting, onLive, onEnded, cueOutput, storage,
 }: MatchScreenProps) {
   const [options] = useState(() => ({
     lobbyId, ports, watchLobby,
     cueOutput: cueOutput ?? createBrowserCueOutput(),
-    storage: storage === undefined ? deviceStore() : storage,
+    storage: storage === undefined ? deviceStore : storage,
   }))
   const [controller, setController] = useState<MatchController | null>(null)
 
@@ -285,12 +288,14 @@ function Connected({
     controller?.subscribe ?? idle, () => controller?.getState() ?? null)
   const snapshot = state?.snapshot ?? null
   const phase = snapshot?.phase
+  const live = isLive(snapshot)
 
   useEffect(() => {
     if (phase === 'waiting') onWaiting?.(lobbyId)
     if (phase === 'finished' || phase === 'cancelled') onEnded?.(lobbyId)
     // Navigation callbacks fire once per phase, whatever their identity.
   }, [phase, lobbyId])
+  useEffect(() => { if (live) onLive?.(lobbyId) }, [live, lobbyId])
 
   if (!state || !controller) return <main className="match"><p role="status">Loading the match…</p></main>
 
@@ -311,7 +316,7 @@ function Connected({
     </main> : !snapshot ? <main className="match">
       <h1>Connecting</h1>
       <p role="status">{state.connection === 'lost'
-        ? 'Can’t reach the game server. Reconnecting…' : 'Loading the match…'}</p>
+        ? lostText(state) : 'Loading the match…'}</p>
       <button type="button" onClick={controller.retryConnection}>Retry now</button>
       <button type="button" onClick={onHome}>Back to home</button>
     </main> : isLive(snapshot)

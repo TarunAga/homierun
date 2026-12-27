@@ -73,6 +73,24 @@ describe('invite link capture', () => {
     expect(replaced).toHaveLength(1)
   })
 
+  it('takes over an invite that the first script already removed, once', () => {
+    const { value, replaced } = page('')
+    const early = Object.assign(value, { homierunInvite: token })
+    expect(captureInvite(early)).toEqual({ token })
+    expect(replaced).toEqual([])
+    expect(early).not.toHaveProperty('homierunInvite')
+    forgetInvite()
+    expect(captureInvite(early)).toBeNull()
+  })
+
+  it('prefers a link opened after the first script ran', () => {
+    const next = 'cd'.repeat(16)
+    const { value, replaced } = page('#' + next)
+    expect(captureInvite(Object.assign(value, { homierunInvite: token }))).toEqual({ token: next })
+    expect(replaced).toEqual(['/join'])
+    expect(captureInvite(value)).toEqual({ token: next })
+  })
+
   it('also removes a malformed fragment and reports it as unavailable', () => {
     const { value, replaced } = page('#not-a-token')
     expect(captureInvite(value)).toEqual({ invalid: true })

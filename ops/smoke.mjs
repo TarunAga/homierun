@@ -53,6 +53,12 @@ export async function smoke(origin, expected, otherRef) {
   assert.match(html, /<div id="root">/)
   const assets = Array.from(html.matchAll(/(?:src|href)="(\/assets\/[^"]+-[\w-]+\.(?:css|js))"/g), match => match[1])
   assert.ok(assets.some(asset => asset.endsWith('.js')), 'Expected a hashed JS entry point.')
+  // A missing file would come back as the page itself.
+  assert.match(html, /<script src="\/start\.js">/)
+  const first = await request(new URL('/start.js', origin))
+  assert.match(first.headers.get('content-type') ?? '', /javascript/)
+  assert.equal(first.headers.get('cache-control'), 'no-cache')
+  await first.arrayBuffer()
   for (const asset of assets) {
     const response = await request(new URL(asset, origin))
     assert.equal(response.headers.get('cache-control'), 'public, max-age=31536000, immutable')

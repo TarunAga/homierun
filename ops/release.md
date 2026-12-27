@@ -31,7 +31,7 @@ Configure the following values **inside each GitHub environment**.
 | `SUPABASE_DB_URL` | Secret | Percent-encoded session-pooler or direct Postgres URL using port 5432, database `postgres` and exactly `?sslmode=verify-full` |
 | `SUPABASE_DB_CA_PEM` | Variable | Optional trusted CA PEM from the dashboard when the system trust store cannot verify the database endpoint |
 
-The DB URL uses `postgres.<project-ref>` on the session pooler or `postgres` at `db.<project-ref>.supabase.co`. Use the hostname and port from the target's Connect dialog. The workflow sets `VITE_APP_ENV` from the selected target. W03 location diagnostics are compiled only for staging. The build rejects server-credential patterns, the other target's identity and production diagnostics markers. The deployment probe checks the Cloudflare account subdomain and verifies the target's publishable key against Supabase Auth settings. Keep private values in environment secrets and probe with sanitized evidence.
+The DB URL uses `postgres.<project-ref>` on the session pooler or `postgres` at `db.<project-ref>.supabase.co`. Use the hostname and port from the target's Connect dialog. The workflow sets `VITE_APP_ENV` from the selected target. W03 location diagnostics are compiled only for staging. The build rejects server-credential patterns, the other target's identity, production diagnostics markers, test files and any source of positions other than the browser's GPS. The deployment probe checks the Cloudflare account subdomain and verifies the target's publishable key against Supabase Auth settings. Keep private values in environment secrets and probe with sanitized evidence.
 
 ## Local dry run
 

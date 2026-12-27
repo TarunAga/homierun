@@ -4,7 +4,7 @@ import { createCommandRunner } from './commands'
 import { joinLobby, type Navigate } from './entry'
 import { captureInvite, codePattern, forgetInvite, normalizeCode, type LinkInvite } from './invite'
 import { inviteUnavailable } from './messages'
-import { Alert, Field, Screen, useCooldown, useMounted } from './ui'
+import { Alert, Field, Screen, useCooldown, useFocusReturn, useMounted } from './ui'
 
 export interface JoinScreenProps {
   ports: GamePorts
@@ -21,6 +21,8 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
   const [busy, setBusy] = useState(false)
   const mounted = useMounted()
   const cooldown = useCooldown()
+  const waiting = busy || cooldown.waiting
+  const button = useFocusReturn(waiting)
   const token = link && 'token' in link ? link.token : null
 
   useEffect(() => {
@@ -79,7 +81,7 @@ export function JoinScreen({ ports, navigate }: JoinScreenProps) {
         autoCapitalize="characters" autoComplete="off" spellCheck={false} maxLength={12}
         hint="8 characters, from the leader’s screen" onChange={event => setCode(event.target.value)} />}
       <Alert>{problem}</Alert>
-      <button type="submit" className="lobby-primary" disabled={busy || cooldown.waiting}>{busy ? 'Joining…' : 'Join lobby'}</button>
+      <button type="submit" className="lobby-primary" ref={button} disabled={waiting}>{busy ? 'Joining…' : 'Join lobby'}</button>
     </form>
     <div className="lobby-stack">
       {token && <button type="button" onClick={useCode}>Enter a code instead</button>}

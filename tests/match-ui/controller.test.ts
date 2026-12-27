@@ -133,6 +133,17 @@ async function live(options?: Parameters<typeof setup>[0], snapshot: Snapshot = 
 }
 
 describe('one watch and one loop', () => {
+  it('tells a missing guest session apart from a lost network', async () => {
+    const app = await live()
+    app.loop.options!.onError(new TransportError('SESSION'))
+    expect(app.controller.getState()).toMatchObject({ connection: 'lost', sessionLost: true })
+    app.loop.options!.onError(new TransportError('NETWORK'))
+    expect(app.controller.getState()).toMatchObject({ connection: 'lost', sessionLost: false })
+    app.loop.options!.onError(new TransportError('SESSION'))
+    await app.receive(snapshots.sealed)
+    expect(app.controller.getState()).toMatchObject({ connection: 'ok', sessionLost: false })
+  })
+
   it('starts nothing before the first verified reply and cleans up across a remount', async () => {
     const first = setup()
     first.controller.start()

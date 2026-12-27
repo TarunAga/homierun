@@ -1,6 +1,7 @@
 export { HomeScreen, type HomeScreenProps } from './HomeScreen'
 export { JoinScreen, type JoinScreenProps } from './JoinScreen'
 export { LobbyScreen, type LobbyScreenProps } from './LobbyScreen'
-export { captureInvite } from './invite'
+export { captureInvite, createInviteStore } from './invite'
+export { lastResult } from './lastResult'
 export type { Navigate } from './entry'
 export type { LobbyWatch, WatchLobby } from './lobbyController'

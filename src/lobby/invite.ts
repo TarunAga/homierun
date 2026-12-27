@@ -57,7 +57,12 @@ export function createInviteStore(storage: () => InviteStorage = () => window.se
 export type InviteStore = ReturnType<typeof createInviteStore>
 
 export type LinkInvite = { token: string } | { invalid: true } | null
-type Page = { location: Pick<Location, 'hash' | 'pathname'>, history: Pick<History, 'state' | 'replaceState'> }
+type Page = {
+  /** Left by public/start.js, which runs before the app loads. */
+  homierunInvite?: string
+  location: Pick<Location, 'hash' | 'pathname'>
+  history: Pick<History, 'state' | 'replaceState'>
+}
 let captured: LinkInvite = null
 
 /**
@@ -65,12 +70,14 @@ let captured: LinkInvite = null
  * Safe to call repeatedly, including React's double render.
  */
 export function captureInvite(page: Page = window): LinkInvite {
+  let token = page.homierunInvite
+  delete page.homierunInvite
   const { hash, pathname } = page.location
   if (hash.length > 1 && /^\/join\/*$/i.test(pathname)) {
-    const token = hash.slice(1)
-    captured = tokenPattern.test(token) ? { token } : { invalid: true }
+    token = hash.slice(1)
     page.history.replaceState(page.history.state, '', '/join')
   }
+  if (token) captured = tokenPattern.test(token) ? { token } : { invalid: true }
   return captured
 }
 

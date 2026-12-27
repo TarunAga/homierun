@@ -40,7 +40,7 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
 
   const envelope = () => ({ ok: true, serverNow: new Date().toISOString(), deadline: null, tracking: null })
   const snapshot = (): RpcResponse => responseSchema.parse({
-    ...envelope(), revision: server.lobby.revision, snapshot: server.lobby,
+    ...envelope(), deadline: server.lobby.deadline, revision: server.lobby.revision, snapshot: server.lobby,
   })
   const receipt = (extra = {}) => responseSchema.parse({ ...envelope(), revision: null, snapshot: null, ...extra })
 
@@ -71,7 +71,8 @@ export function createFakeServer(initial: Waiting = waitingLobby()) {
             ? responseSchema.parse({ ...envelope(), revision: lobby.revision, snapshot: null })
             : snapshot()
         case 'resume_v1':
-          return server.current ? snapshot() : { ok: false, code: 'NOT_MEMBER' }
+          // Like the server, results are found only by asking for that lobby.
+          return server.current || input.lobbyId === lobby.lobbyId ? snapshot() : { ok: false, code: 'NOT_MEMBER' }
         case 'create_lobby_v1':
           server.change({
             selfSeatId: ids[0]!, leaderSeatId: ids[0]!, settings: input.settings as Waiting['settings'],

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { RpcRequest, RpcResponse, Snapshot } from '../../src/contracts'
 import { createMonitor } from '../../src/transport/monitor'
+import { TransportError } from '../../src/transport/session'
 import { createServerClock } from '../../src/transport/clock'
 import { snapshots } from '../fixtures/snapshots'
 
@@ -141,4 +142,29 @@ it('counts down with monotonic time and ignores a late response to an older requ
   clock.observe(oldStart, new Date(anchor).toISOString())
   vi.setSystemTime(anchor + 100_000)
   expect(clock.nowMs()).toBe(anchor + 800)
+})
+
+it('syncs as soon as the phone is back online, once, and not after it stopped', async () => {
+  const browser = new EventTarget()
+  vi.stubGlobal('window', browser)
+  call.mockResolvedValue(reply(snapshots.waiting))
+  const online = () => browser.dispatchEvent(new Event('online'))
+  const loop = watch(options)
+  await vi.advanceTimersByTimeAsync(0)
+  call.mockRejectedValueOnce(new TransportError('NETWORK'))
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(options.onError).toHaveBeenCalledTimes(1)
+  expect(call).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(500)
+  online()
+  online()
+  expect(call).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(options.onReply).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(call).toHaveBeenCalledTimes(3)
+
+  loop.stop()
+  online()
+  expect(call).toHaveBeenCalledTimes(3)
 })

@@ -21,7 +21,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSeatId: leader }))) {
+async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSeatId: leader })), tab?: Tab) {
   const data = new Map<string, string>()
   const invites = createInviteStore(() => ({
     getItem: key => data.get(key) ?? null,
@@ -30,13 +30,38 @@ async function setup(server: FakeServer = createFakeServer(waitingLobby({ selfSe
   }))
   invites.save(server.lobby.lobbyId, invite)
   const navigate = vi.fn()
+  const rememberStop = vi.fn<(stopped: boolean) => void>(tab?.rememberStop)
   const controller = createLobbyController({
-    lobbyId: server.lobby.lobbyId, transport: server.transport, invites, navigate,
+    lobbyId: server.lobby.lobbyId, transport: server.transport, invites, navigate, rememberStop,
+    ...(tab ? { isStopped: tab.isStopped, storageEvents: tab.events } : {}),
     watchLobby: createMonitor(server.transport, Date.now),
   })
   controller.connect()
   await vi.advanceTimersByTimeAsync(0)
-  return { server, controller, invites, navigate, state: () => controller.getState(), data }
+  return { server, controller, invites, navigate, rememberStop, state: () => controller.getState(), data }
+}
+
+type Tab = ReturnType<ReturnType<typeof stopRecord>['tab']>
+/** The shared Stop record of one device. Every other tab hears about a change, as in a browser. */
+function stopRecord() {
+  const tabs: EventTarget[] = []
+  const record = {
+    stopped: false,
+    tab(hears = true) {
+      const events = new EventTarget()
+      if (hears) tabs.push(events)
+      return {
+        events,
+        isStopped: () => record.stopped,
+        rememberStop(stopped: boolean) {
+          if (record.stopped === stopped) return
+          record.stopped = stopped
+          tabs.forEach(other => { if (other !== events) other.dispatchEvent(new Event('storage')) })
+        },
+      }
+    },
+  }
+  return record
 }
 
 describe('start conditions', () => {
@@ -96,6 +121,39 @@ describe('lobby controller', () => {
     const sent = server.sent('start_match_v1')
     expect(new Set(sent.map(input => input.requestId)).size).toBe(1)
     expect(sent).toHaveLength(3)
+  })
+
+  it('waits out a full server without losing anyone’s readiness, then retries the same start', async () => {
+    const { server, controller, state, navigate } = await setup()
+    server.fail('start_match_v1', 'CAPACITY_REACHED')
+    server.retryAfterMs = 20_000
+    expect(await controller.start()).toBe(false)
+    expect(state().notice).toBe('Too many games are running right now. Try again in 20 seconds.')
+    expect(state().ended).toBeNull()
+    await vi.advanceTimersByTimeAsync(19_000)
+    expect(startBlockers(state().snapshot!)).toEqual([])
+    expect(await controller.start()).toBe(false)
+    expect(server.sent('start_match_v1')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await controller.start()).toBe(true)
+    const [first, second] = server.sent('start_match_v1')
+    expect(second).toEqual(first)
+    expect(navigate).toHaveBeenCalledWith('/match/' + server.lobby.lobbyId, { replace: true })
+  })
+
+  // W05's commands close an expired lobby and answer PHASE_CHANGED. W06's start answers NOT_MEMBER.
+  it.each([
+    ['set_ready_v1', 'PHASE_CHANGED'], ['start_match_v1', 'NOT_MEMBER'],
+  ] as const)('shows an expired lobby as closed after %s answers %s', async (name, code) => {
+    const { server, controller, state } = await setup()
+    server.fail(name, code)
+    const cancelled = { ...server.lobby, phase: 'cancelled', revision: server.lobby.revision + 1 } as object
+    for (const key of ['settings', 'settingsVersion']) delete (cancelled as Record<string, unknown>)[key]
+    server.lobby = { ...cancelled, roster: server.lobby.roster.map(({ seatId, name }) => ({ seatId, name })) } as never
+    if (name === 'start_match_v1') await controller.start()
+    else await controller.ready({ ...fix, capturedAt: new Date().toISOString() })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state().ended).toBe('cancelled')
   })
 
   it('clears the invite and moves to the match on start', async () => {
@@ -202,6 +260,20 @@ describe('stopping and readying again', () => {
   const selfReady = (state: () => ReturnType<typeof createLobbyController>['getState'] extends () => infer S ? S : never) =>
     state().snapshot?.roster.find(m => m.seatId === self)?.ready
 
+  it('keeps a stop for the match screen until the player shares again', async () => {
+    const { server, controller, rememberStop } = await setup()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await controller.stopSharing()
+    // The leader may start the match before the server hears about this stop.
+    await controller.start()
+    expect(rememberStop.mock.calls).toEqual([[true]])
+
+    const other = await setup()
+    await other.controller.stopSharing()
+    await other.controller.ready({ ...fix, fixId: crypto.randomUUID(), capturedAt: new Date().toISOString() })
+    expect(other.rememberStop.mock.calls).toEqual([[true], [false]])
+  })
+
   it('sends a new stop after the player readied again', async () => {
     const at = now()
     const { server, controller, state } = await member()
@@ -214,13 +286,24 @@ describe('stopping and readying again', () => {
     expect(later!.requestId).not.toBe(lost!.requestId)
   })
 
-  it('sends a new stop after fixes flowed again without a new ready', async () => {
+  it('sends a new stop after location was enabled again without a new ready', async () => {
     const at = now()
-    const { server, controller, state } = await member()
+    const { server, controller, state, rememberStop } = await member()
     server.fail('stop_tracking_v1', 'NETWORK')
     await controller.stopSharing()
     await vi.advanceTimersByTimeAsync(3000)
+    // A reading is not consent. It neither leaves the phone nor lifts the stop.
     controller.offerFix(at(1))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(state().stopUnsent).toBe(true)
+    expect(rememberStop.mock.calls).toEqual([[true]])
+    expect(server.sent('sync_v1').some(input => input.fix)).toBe(false)
+
+    controller.shareAgain()
+    expect(rememberStop.mock.calls).toEqual([[true], [false]])
+    controller.offerFix(at(1))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(server.sent('sync_v1').some(input => input.fix)).toBe(true)
     expect(state().stopUnsent).toBe(false)
     await controller.stopSharing()
     const [lost, later] = server.sent('stop_tracking_v1')
@@ -293,6 +376,73 @@ describe('stopping and readying again', () => {
     const [first, second] = server.sent('set_ready_v1')
     expect(second!.requestId).not.toBe(first!.requestId)
     expect(second!.fix).toMatchObject({ fixId: fresh.fixId })
+  })
+})
+
+describe('two lobby tabs of one player', () => {
+  async function tabs(secondHears = true) {
+    vi.setSystemTime(new Date(fix.capturedAt))
+    const record = stopRecord()
+    const server = createFakeServer(waitingLobby())
+    const first = await setup(server, record.tab(secondHears))
+    const second = await setup(server, record.tab())
+    const at = (offset = 1) => ({ ...fix, fixId: crypto.randomUUID(), capturedAt: new Date(Date.now() + offset).toISOString() })
+    return { record, server, first, second, at }
+  }
+  const sentFixes = (server: FakeServer) => server.sent('sync_v1').filter(input => input.fix).length
+
+  it('stops every tab, and readings in the other tab do not undo it', async () => {
+    const { record, server, first, second, at } = await tabs()
+    server.fail('stop_tracking_v1', 'NETWORK')
+    await second.controller.stopSharing()
+    expect(first.state().stopped).toBe(true)
+    expect(second.state().stopped).toBe(true)
+    const before = sentFixes(server)
+    for (let i = 0; i < 3; i++) {
+      first.controller.offerFix(at())
+      await vi.advanceTimersByTimeAsync(3000)
+    }
+    expect(record.stopped).toBe(true)
+    expect(second.state().stopUnsent).toBe(true)
+    expect(sentFixes(server)).toBe(before)
+  })
+
+  it('notices a stop at the next reading when the storage event was missed', async () => {
+    const { record, server, first, second, at } = await tabs(false)
+    await second.controller.stopSharing()
+    expect(first.state().stopped).toBe(false)
+    first.controller.offerFix(at())
+    expect(first.state().stopped).toBe(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(sentFixes(server)).toBe(0)
+    expect(record.stopped).toBe(true)
+  })
+
+  it('withdraws a ready still in flight when another tab stops', async () => {
+    const { server, first, second, at } = await tabs()
+    const release = server.hold('set_ready_v1')
+    const readying = first.controller.ready(at())
+    await second.controller.stopSharing()
+    release()
+    expect(await readying).toBe(false)
+  })
+
+  it('a stop still in flight cannot un-ready a player who readied again in the other tab', async () => {
+    const { record, server, first, second, at } = await tabs()
+    const call = vi.spyOn(server.transport, 'call')
+    const release = server.hold('stop_tracking_v1')
+    const stopping = second.controller.stopSharing()
+    expect(await first.controller.ready(at())).toBe(true)
+    expect(record.stopped).toBe(false)
+    const signal = call.mock.calls.find(([name]) => name === 'stop_tracking_v1')?.[2]
+    expect(signal?.aborted).toBe(true)
+    release()
+    expect(await stopping).toBe(false)
+    expect(second.state()).toMatchObject({ stopped: false, stopUnsent: false })
+    // The next stop there is a new choice, so it is a new request.
+    await second.controller.stopSharing()
+    const [old, next] = server.sent('stop_tracking_v1')
+    expect(next!.requestId).not.toBe(old!.requestId)
   })
 })
 
